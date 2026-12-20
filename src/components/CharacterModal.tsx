@@ -1,19 +1,28 @@
 import React, { useRef, useState } from 'react';
-import { Check, Crosshair, Palette, X } from 'lucide-react';
+import { Check, Crosshair, Palette, RotateCcw, Upload, X } from 'lucide-react';
 import {
   NINJA_BELT_SWATCHES,
   NINJA_BLADE_SWATCHES,
+  NINJA_EYE_SWATCHES,
+  NINJA_HAIR_SWATCHES,
+  NINJA_MASK_SWATCHES,
   NINJA_SKIN_SWATCHES,
   NINJA_SUIT_SWATCHES,
 } from '../shared/protocol';
 import type { AnimRigColors } from '../game/core/animRig';
+import { DEFAULT_CHIBI_COLORS } from '../game/core/chibiNinjaShader';
 import { PLAYER_WEAPONS, WEAPON_ORDER, type PlayerWeaponId } from '../game/core/weaponSystem';
 
 interface CharacterModalProps {
   open: boolean;
   colors: AnimRigColors;
   weaponId: PlayerWeaponId;
+  customModelName?: string | null;
+  modelError?: string | null;
+  loadingModel?: boolean;
   onColorsChange: (next: Partial<AnimRigColors>) => void;
+  onImportModel?: (file: File) => void;
+  onResetModel?: () => void;
   onSelectWeapon: (id: PlayerWeaponId) => void;
   onOrbit: (dx: number) => void;
   onClose: () => void;
@@ -23,12 +32,18 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
   open,
   colors,
   weaponId,
+  customModelName,
+  modelError,
+  loadingModel,
   onColorsChange,
+  onImportModel,
+  onResetModel,
   onSelectWeapon,
   onOrbit,
   onClose,
 }) => {
   const [tab, setTab] = useState<'ninja' | 'weapons'>('ninja');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<{ active: boolean; lastX: number; pointerId: number }>({
     active: false,
     lastX: 0,
@@ -56,6 +71,18 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
     }
   };
 
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && onImportModel) {
+      onImportModel(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleResetColors = () => {
+    onColorsChange({ ...DEFAULT_CHIBI_COLORS });
+  };
+
   return (
     <div className="pointer-events-none fixed inset-0 z-40 flex flex-col justify-between">
       {/* Zona superior transparente para rotar el personaje 3D con el dedo */}
@@ -68,7 +95,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
       >
         <div className="flex items-center justify-between p-4">
           <div className="rounded-lg border border-white/15 bg-[#0c1524]/88 px-3 py-1.5 text-xs font-medium text-slate-200">
-            Arrastra para girar al personaje
+            Arrastra para girar al Chibi Ninja
           </div>
           <button
             type="button"
@@ -83,7 +110,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
 
       {/* Panel compacto inferior */}
       <div className="pointer-events-auto mx-auto w-full max-w-2xl rounded-t-2xl border-x border-t border-white/15 bg-[#0c1524]/96 p-4 text-slate-100 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1 rounded-xl bg-white/5 p-1 text-xs">
             <button
               type="button"
@@ -93,7 +120,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
               }`}
             >
               <Palette className="h-3.5 w-3.5" />
-              Ninja
+              Chibi Ninja
             </button>
             <button
               type="button"
@@ -107,42 +134,117 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex items-center gap-1.5 rounded-lg bg-[#ff6a1a] px-4 py-1.5 text-xs font-bold text-white transition hover:bg-[#ff7d38] active:scale-95"
-          >
-            <Check className="h-3.5 w-3.5" />
-            Listo
-          </button>
+          <div className="flex items-center gap-1.5">
+            {tab === 'ninja' && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleResetColors}
+                  title="Restablecer colores Chibi Ninja"
+                  className="flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-[11px] font-semibold text-slate-200 active:scale-95"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Base
+                </button>
+                {onImportModel && (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".glb,.gltf"
+                      className="hidden"
+                      onChange={handleFileChange}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={loadingModel}
+                      className="flex h-8 items-center gap-1 rounded-lg border border-[#38bdf8]/40 bg-[#0ea5e9]/15 px-2.5 text-[11px] font-semibold text-sky-200 active:scale-95 disabled:opacity-50"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      {loadingModel ? 'Cargando...' : 'Importar GLB'}
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 items-center gap-1.5 rounded-lg bg-[#ff6a1a] px-4 text-xs font-bold text-white transition hover:bg-[#ff7d38] active:scale-95"
+            >
+              <Check className="h-3.5 w-3.5" />
+              Listo
+            </button>
+          </div>
         </div>
 
         {tab === 'ninja' ? (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <SwatchRow
-              label="Traje"
-              value={colors.suit}
-              swatches={NINJA_SUIT_SWATCHES}
-              onChange={(hex) => onColorsChange({ suit: hex })}
-            />
-            <SwatchRow
-              label="Cinturón / Banda"
-              value={colors.belt}
-              swatches={NINJA_BELT_SWATCHES}
-              onChange={(hex) => onColorsChange({ belt: hex })}
-            />
-            <SwatchRow
-              label="Piel"
-              value={colors.skin}
-              swatches={NINJA_SKIN_SWATCHES}
-              onChange={(hex) => onColorsChange({ skin: hex })}
-            />
-            <SwatchRow
-              label="Filo Katanas"
-              value={colors.blade}
-              swatches={NINJA_BLADE_SWATCHES}
-              onChange={(hex) => onColorsChange({ blade: hex })}
-            />
+          <div className="space-y-3">
+            {(customModelName || modelError) && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px]">
+                {modelError ? (
+                  <span className="text-rose-300">{modelError}</span>
+                ) : (
+                  <span className="truncate text-sky-200">Modelo glTF activo: {customModelName}</span>
+                )}
+                {customModelName && onResetModel && (
+                  <button
+                    type="button"
+                    onClick={onResetModel}
+                    className="shrink-0 rounded bg-white/10 px-2 py-0.5 font-semibold text-white active:scale-95"
+                  >
+                    Usar integrado
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="grid max-h-[38vh] gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
+              <SwatchRow
+                label="Banda y Faja"
+                value={colors.belt}
+                swatches={NINJA_BELT_SWATCHES}
+                onChange={(hex) => onColorsChange({ belt: hex })}
+              />
+              <SwatchRow
+                label="Cabello"
+                value={colors.hair || DEFAULT_CHIBI_COLORS.hair}
+                swatches={NINJA_HAIR_SWATCHES}
+                onChange={(hex) => onColorsChange({ hair: hex })}
+              />
+              <SwatchRow
+                label="Traje / Túnica"
+                value={colors.suit}
+                swatches={NINJA_SUIT_SWATCHES}
+                onChange={(hex) => onColorsChange({ suit: hex })}
+              />
+              <SwatchRow
+                label="Antifaz y Tela"
+                value={colors.mask || DEFAULT_CHIBI_COLORS.mask}
+                swatches={NINJA_MASK_SWATCHES}
+                onChange={(hex) => onColorsChange({ mask: hex })}
+              />
+              <SwatchRow
+                label="Ojos"
+                value={colors.eye || DEFAULT_CHIBI_COLORS.eye}
+                swatches={NINJA_EYE_SWATCHES}
+                onChange={(hex) => onColorsChange({ eye: hex })}
+              />
+              <SwatchRow
+                label="Piel"
+                value={colors.skin}
+                swatches={NINJA_SKIN_SWATCHES}
+                onChange={(hex) => onColorsChange({ skin: hex })}
+              />
+              <SwatchRow
+                label="Filo / Detalles"
+                value={colors.blade}
+                swatches={NINJA_BLADE_SWATCHES}
+                onChange={(hex) => onColorsChange({ blade: hex })}
+              />
+            </div>
           </div>
         ) : (
           <div className="grid gap-2 sm:grid-cols-3">

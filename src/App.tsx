@@ -15,6 +15,7 @@ import {
 } from './shared/protocol';
 import type { AnimRigColors } from './game/core/animRig';
 import { MAX_PRACTICE_BOTS, type BotBehavior } from './game/core/botSystem';
+import { parseChibiGltfFile } from './game/core/chibiGltfLoader';
 import { DEFAULT_MOVEMENT_TUNING, type MovementTuning } from './game/core/movementController';
 import {
   PlaygroundEngine,
@@ -95,6 +96,9 @@ export default function App() {
   const [showLanModal, setShowLanModal] = useState(false);
   const [showCharacterModal, setShowCharacterModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [customModelName, setCustomModelName] = useState<string | null>(null);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [loadingModel, setLoadingModel] = useState(false);
 
   // Estado de red LAN (WebSocket) y P2P (PeerJS WebRTC)
   const [serverUrl, setServerUrl] = useState<string>(() => getSavedServerUrl());
@@ -129,6 +133,9 @@ export default function App() {
       ninjaBeltColor: appSettings.ninjaColors.belt,
       ninjaSkinColor: appSettings.ninjaColors.skin,
       ninjaBladeColor: appSettings.ninjaColors.blade,
+      ninjaHairColor: appSettings.ninjaColors.hair,
+      ninjaMaskColor: appSettings.ninjaColors.mask,
+      ninjaEyeColor: appSettings.ninjaColors.eye,
     }),
     [appSettings.ninjaColors]
   );
@@ -279,6 +286,13 @@ export default function App() {
         boostActive: false,
         onFoot: true,
         stance: snap.stance,
+        animState: snap.animState,
+        weaponId: snap.weaponId,
+        isGrounded: snap.isGrounded,
+        isAiming: snap.isAiming,
+        isReloading: snap.isReloading,
+        isGrappling: snap.isGrappling,
+        firePulse: snap.firePulse,
       };
       if (activeNetKindRef.current === 'lan') {
         netRef.current?.send(msg);
@@ -508,13 +522,34 @@ export default function App() {
         />
       )}
 
-      {/* Personalización de personaje Ninja y armas en 3D */}
+      {/* Personalización de personaje Chibi Ninja y armas en 3D */}
       {mode === 'menu' && showCharacterModal && (
         <CharacterModal
           open={showCharacterModal}
           colors={appSettings.ninjaColors}
           weaponId={hud.weaponId}
+          customModelName={customModelName}
+          modelError={modelError}
+          loadingModel={loadingModel}
           onColorsChange={handleColorsChange}
+          onImportModel={async (file) => {
+            setModelError(null);
+            setLoadingModel(true);
+            try {
+              const loaded = await parseChibiGltfFile(file, appSettings.ninjaColors);
+              engineRef.current?.setCustomGltf(loaded);
+              setCustomModelName(file.name);
+            } catch (err) {
+              setModelError(err instanceof Error ? err.message : 'Error al importar el modelo 3D.');
+            } finally {
+              setLoadingModel(false);
+            }
+          }}
+          onResetModel={() => {
+            engineRef.current?.setCustomGltf(null);
+            setCustomModelName(null);
+            setModelError(null);
+          }}
           onSelectWeapon={handleSelectWeapon}
           onOrbit={(dx) => engineRef.current?.orbitMenu(dx)}
           onClose={handleCloseCharacter}

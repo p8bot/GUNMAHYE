@@ -235,6 +235,13 @@ function serializePlayer(p: ServerPlayer): PlayerNetState {
     boostActive: p.boostActive,
     onFoot: p.onFoot ?? false,
     stance: p.stance ?? 'stand',
+    animState: p.animState,
+    weaponId: p.weaponId,
+    isGrounded: p.isGrounded,
+    isAiming: p.isAiming,
+    isReloading: p.isReloading,
+    isGrappling: p.isGrappling,
+    firePulse: p.firePulse,
     vehicle: p.vehicle,
   };
 }
@@ -787,6 +794,29 @@ async function startServer() {
         player.boostActive = Boolean(msg.boostActive);
         player.onFoot = Boolean(msg.onFoot);
         player.stance = msg.stance === 'crouch' || msg.stance === 'slide' ? msg.stance : 'stand';
+        if (
+          msg.animState === 'idle' ||
+          msg.animState === 'walk' ||
+          msg.animState === 'sprint' ||
+          msg.animState === 'slide' ||
+          msg.animState === 'jump_anticipation' ||
+          msg.animState === 'jump' ||
+          msg.animState === 'fall' ||
+          msg.animState === 'land' ||
+          msg.animState === 'mantle'
+        ) {
+          player.animState = msg.animState;
+        }
+        if (msg.weaponId === 'rifle' || msg.weaponId === 'shotgun' || msg.weaponId === 'smg') {
+          player.weaponId = msg.weaponId;
+        }
+        if (typeof msg.isGrounded === 'boolean') player.isGrounded = msg.isGrounded;
+        if (typeof msg.isAiming === 'boolean') player.isAiming = msg.isAiming;
+        if (typeof msg.isReloading === 'boolean') player.isReloading = msg.isReloading;
+        if (typeof msg.isGrappling === 'boolean') player.isGrappling = msg.isGrappling;
+        if (typeof msg.firePulse === 'number' && Number.isFinite(msg.firePulse)) {
+          player.firePulse = Math.max(0, Math.floor(msg.firePulse));
+        }
         return;
       }
 

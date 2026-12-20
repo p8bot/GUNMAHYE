@@ -19,6 +19,9 @@ export interface VehicleConfig {
   ninjaBeltColor?: string;
   ninjaSkinColor?: string;
   ninjaBladeColor?: string;
+  ninjaHairColor?: string;
+  ninjaMaskColor?: string;
+  ninjaEyeColor?: string;
 }
 
 export interface ChassisStats {
@@ -201,6 +204,35 @@ export const NINJA_BLADE_SWATCHES = [
   { name: 'Esmeralda', hex: '#34d399' },
 ];
 
+export const NINJA_HAIR_SWATCHES = [
+  { name: 'Plata Espiga', hex: '#c8c5bf' },
+  { name: 'Negro Azabache', hex: '#1e222a' },
+  { name: 'Naranja Fuego', hex: '#ea580c' },
+  { name: 'Blanco Nieve', hex: '#f1f5f9' },
+  { name: 'Rubio Dorado', hex: '#eab308' },
+  { name: 'Azul Hielo', hex: '#38bdf8' },
+  { name: 'Carmesí', hex: '#dc2626' },
+  { name: 'Violeta', hex: '#9333ea' },
+];
+
+export const NINJA_MASK_SWATCHES = [
+  { name: 'Carbón', hex: '#2e3338' },
+  { name: 'Azul Pizarra', hex: '#334155' },
+  { name: 'Negro Puro', hex: '#111827' },
+  { name: 'Vino', hex: '#7f1d1d' },
+  { name: 'Verde Bosque', hex: '#14532d' },
+  { name: 'Gris Claro', hex: '#94a3b8' },
+];
+
+export const NINJA_EYE_SWATCHES = [
+  { name: 'Azul Chibi', hex: '#2d96d6' },
+  { name: 'Esmeralda', hex: '#10b981' },
+  { name: 'Ámbar', hex: '#f59e0b' },
+  { name: 'Carmesí', hex: '#ef4444' },
+  { name: 'Violeta', hex: '#a855f7' },
+  { name: 'Gris Tormenta', hex: '#64748b' },
+];
+
 export const DEFAULT_VEHICLE_CONFIG: VehicleConfig = {
   chassis: 'strider',
   paintColor: '#e6392e',
@@ -210,10 +242,13 @@ export const DEFAULT_VEHICLE_CONFIG: VehicleConfig = {
   weapon: 'rockets',
   wheels: 'alloy',
   underglowColor: '#ff5500',
-  ninjaSuitColor: '#191d24',
-  ninjaBeltColor: '#dc2626',
-  ninjaSkinColor: '#ffd1b3',
+  ninjaSuitColor: '#46392e',
+  ninjaBeltColor: '#f07c24',
+  ninjaSkinColor: '#cf956f',
   ninjaBladeColor: '#cbd5e1',
+  ninjaHairColor: '#c8c5bf',
+  ninjaMaskColor: '#2e3338',
+  ninjaEyeColor: '#2d96d6',
 };
 
 export interface PlayerNetState {
@@ -241,6 +276,13 @@ export interface PlayerNetState {
   boostActive: boolean;
   onFoot?: boolean;
   stance?: 'stand' | 'crouch' | 'slide';
+  animState?: 'idle' | 'walk' | 'sprint' | 'slide' | 'jump_anticipation' | 'jump' | 'fall' | 'land' | 'mantle';
+  weaponId?: 'rifle' | 'shotgun' | 'smg';
+  isGrounded?: boolean;
+  isAiming?: boolean;
+  isReloading?: boolean;
+  isGrappling?: boolean;
+  firePulse?: number;
   vehicle: VehicleConfig;
 }
 
@@ -303,7 +345,31 @@ export type ClientMessage =
   | { type: 'join_room'; code: string; playerName: string; vehicle: VehicleConfig }
   | { type: 'leave_room' }
   | { type: 'update_profile'; playerName: string; vehicle: VehicleConfig }
-  | { type: 'player_state'; x: number; y: number; z: number; yaw: number; pitch: number; roll: number; vx: number; vy: number; vz: number; steer: number; speed: number; nitro: number; boostActive: boolean; onFoot?: boolean; stance?: 'stand' | 'crouch' | 'slide' }
+  | {
+      type: 'player_state';
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      pitch: number;
+      roll: number;
+      vx: number;
+      vy: number;
+      vz: number;
+      steer: number;
+      speed: number;
+      nitro: number;
+      boostActive: boolean;
+      onFoot?: boolean;
+      stance?: 'stand' | 'crouch' | 'slide';
+      animState?: 'idle' | 'walk' | 'sprint' | 'slide' | 'jump_anticipation' | 'jump' | 'fall' | 'land' | 'mantle';
+      weaponId?: 'rifle' | 'shotgun' | 'smg';
+      isGrounded?: boolean;
+      isAiming?: boolean;
+      isReloading?: boolean;
+      isGrappling?: boolean;
+      firePulse?: number;
+    }
   | { type: 'fire'; weapon: WeaponId | 'mine'; x: number; y: number; z: number; dx: number; dy: number; dz: number }
   | { type: 'ram_hit'; targetId: string; isDrone: boolean; damage: number; ix: number; iy: number; iz: number }
   | { type: 'pickup_claim'; pickupId: string }

@@ -35,10 +35,12 @@ export interface AnimOverlayInput {
   hitImpulse: number;    // 0..1 decaimiento suave
   hitFlash: number;      // 0..1
   grappleActive?: boolean;
+  isReloading?: boolean;
 }
 
 export class AnimStateMachine {
   private elapsed = 0;
+  private reloadBlend = 0;
 
   // Pesos normalizados para mezcla suave entre estados
   private weights: Record<LocomotionIntentState, number> = {
@@ -125,8 +127,13 @@ export class AnimStateMachine {
     const cosS = Math.cos(stride);
     const absCos = Math.abs(cosS);
 
-    // Cruce sutil de pasos durante strafe lateral
-    const strafeAngle = THREE.MathUtils.clamp(move.localMoveX * 0.24, -0.26, 0.26);
+    // Cruce y balanceo atlético de pasos durante strafe lateral (compartido por jugador y bots)
+    const strafeMag = Math.abs(move.localMoveX);
+    const strafeBoost = 1 + strafeMag * 0.45;
+    const strafeAngle = THREE.MathUtils.clamp(move.localMoveX * 0.34, -0.36, 0.36);
+
+    // Mezcla suave del gesto de recarga (no corta locomoción ni slide)
+    this.reloadBlend = THREE.MathUtils.damp(this.reloadBlend, overlay.isReloading ? 1 : 0, 12, dt);
 
     // Pesos abreviados
     const wIdle = this.weights.idle;
@@ -178,7 +185,7 @@ export class AnimStateMachine {
       wMantle * (0.58 - mantleT * 0.25);
 
     const targetSpineZ =
-      (wWalk + wSprint) * (-move.localMoveX * 0.11) +
+      (wWalk + wSprint) * (-move.localMoveX * 0.14 * strafeBoost) +
       wSlide * (move.slideSideSign * 0.18);
 
     // ---- Piernas (cadera, rodilla, tobillo) ----
@@ -286,6 +293,17 @@ export class AnimStateMachine {
     if (wMantle > 0.02) {
       rShX = THREE.MathUtils.lerp(rShX, -1.85 + mantleT * 1.05, wMantle);
       rElbX = THREE.MathUtils.lerp(rElbX, -0.48 - mantleDrive * 0.45, wMantle);
+    }
+
+    // Capa de recarga unificada (mano libre baja/entra al cargador con cadencia rítmica)
+    if (this.reloadBlend > 0.01 && wMantle < 0.2 && grappleLift === 0) {
+      const rBob = Math.sin(this.elapsed * 14.0) * 0.12;
+      lShX = THREE.MathUtils.lerp(lShX, -1.18 + rBob, this.reloadBlend * 0.92);
+      lShY = THREE.MathUtils.lerp(lShY, 0.72, this.reloadBlend * 0.92);
+      lShZ = THREE.MathUtils.lerp(lShZ, 0.28, this.reloadBlend * 0.9);
+      lElbX = THREE.MathUtils.lerp(lElbX, -1.08 + rBob * 0.8, this.reloadBlend * 0.92);
+      rShX = THREE.MathUtils.lerp(rShX, -0.82 + rBob * 0.35, this.reloadBlend * 0.65);
+      rElbX = THREE.MathUtils.lerp(rElbX, -0.68, this.reloadBlend * 0.65);
     }
 
     // Capa aditiva de impacto (`hit`): breve latigazo del torso/cabeza sin frenar piernas

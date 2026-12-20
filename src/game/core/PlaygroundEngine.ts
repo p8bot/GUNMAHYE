@@ -23,6 +23,8 @@ import type { PlayerNetState } from '../../shared/protocol';
 import { createAnimRig, type AnimRig, type AnimRigColors } from './animRig';
 import { AnimStateMachine } from './animStateMachine';
 import { BotManager, MAX_PRACTICE_BOTS, type BotBehavior } from './botSystem';
+import { applyCharacterAnimState, computeLocalMoveAxes } from './characterAnimController';
+import type { LoadedChibiGltf } from './chibiGltfLoader';
 import { GrappleAbility, type GrappleConfig } from './grappleAbility';
 import {
   DEFAULT_MOVEMENT_TUNING,
@@ -142,7 +144,34 @@ export class PlaygroundEngine {
   private lookSensitivity = 1.0;
   private menuOrbitAngle = 0.42;
   private menuFocusCharacter = false;
-  private remoteRigs = new Map<string, { rig: AnimRig; animSM: AnimStateMachine; targetX: number; targetY: number; targetZ: number; targetYaw: number; stride: number }>();
+  private customGltf: LoadedChibiGltf | null = null;
+  private remoteRigs = new Map<
+    string,
+    {
+      rig: AnimRig;
+      animSM: AnimStateMachine;
+      targetX: number;
+      targetY: number;
+      targetZ: number;
+      targetVx: number;
+      targetVy: number;
+      targetVz: number;
+      targetYaw: number;
+      targetPitch: number;
+      curYaw: number;
+      moveYaw: number;
+      animState: LocomotionIntentState;
+      weaponId: PlayerWeaponId;
+      isGrounded: boolean;
+      isAiming: boolean;
+      isReloading: boolean;
+      isGrappling: boolean;
+      lastFirePulse: number;
+      recoilImpulse: number;
+      packetAge: number;
+      stride: number;
+    }
+  >();
 
   // Sistema de armas
   private weaponId: PlayerWeaponId = 'rifle';
@@ -153,8 +182,10 @@ export class PlaygroundEngine {
   };
   private reloadTimer = 0;
   private fireCooldown = 0;
+  private firePulse = 0;
   private kills = 0;
   private lastMoveState: LocomotionIntentState = 'idle';
+  private lastGrounded = true;
   private lastSlideCooldownRatio = 0;
 
   // Estado de cámara y overlays
@@ -496,6 +527,15 @@ export class PlaygroundEngine {
     this.rig.setColors(colors);
   }
 
+  public setCustomGltf(model: LoadedChibiGltf | null) {
+    if (this.customGltf && this.customGltf !== model) {
+      this.rig.attachCustomGltf(null);
+      this.customGltf.dispose();
+    }
+    this.customGltf = model;
+    this.rig.attachCustomGltf(model);
+  }
+
   public setMenuFocusCharacter(focused: boolean) {
     this.menuFocusCharacter = focused;
     if (focused) this.menuOrbitAngle = 0.12;
@@ -517,6 +557,13 @@ export class PlaygroundEngine {
       vz: this.movement.vz,
       speed: Math.hypot(this.movement.vx, this.movement.vz),
       stance: (this.lastMoveState === 'slide' ? 'slide' : 'stand') as 'stand' | 'crouch' | 'slide',
+      animState: this.lastMoveState,
+      weaponId: this.weaponId,
+      isGrounded: this.lastGrounded,
+      isAiming: this.adsBlend > 0.35,
+      isReloading: this.reloadTimer > 0,
+      isGrappling: this.grapple.isActive,
+      firePulse: this.firePulse,
     };
   }
 
@@ -525,14 +572,24 @@ export class PlaygroundEngine {
     for (const p of players) {
       if (p.id === localId) continue;
       aliveIds.add(p.id);
+      const nextWeapon: PlayerWeaponId =
+        p.weaponId === 'shotgun' || p.weaponId === 'smg' || p.weaponId === 'rifle' ? p.weaponId : 'rifle';
+      const nextState: LocomotionIntentState =
+        p.animState ?? (p.stance === 'slide' ? 'slide' : Math.hypot(p.vx, p.vz) > 8.4 ? 'sprint' : Math.hypot(p.vx, p.vz) > 0.35 ? 'walk' : 'idle');
+
       let entry = this.remoteRigs.get(p.id);
       if (!entry) {
         const rig = createAnimRig(this.textures.contactShadow, {
           suit: p.vehicle?.ninjaSuitColor || '#1e3a8a',
           belt: p.vehicle?.ninjaBeltColor || '#38bdf8',
-          skin: p.vehicle?.ninjaSkinColor || '#ffd1b3',
+          skin: p.vehicle?.ninjaSkinColor || '#cf956f',
           blade: p.vehicle?.ninjaBladeColor || '#cbd5e1',
+          hair: p.vehicle?.ninjaHairColor || '#c8c5bf',
+          mask: p.vehicle?.ninjaMaskColor || '#2e3338',
+          eye: p.vehicle?.ninjaEyeColor || '#2d96d6',
         });
+        rig.setWeaponStyle(nextWeapon);
+        rig.root.position.set(p.x, p.y, p.z);
         this.scene.add(rig.root);
         entry = {
           rig,
@@ -540,7 +597,22 @@ export class PlaygroundEngine {
           targetX: p.x,
           targetY: p.y,
           targetZ: p.z,
+          targetVx: p.vx,
+          targetVy: p.vy,
+          targetVz: p.vz,
           targetYaw: p.yaw,
+          targetPitch: p.pitch ?? 0,
+          curYaw: p.yaw,
+          moveYaw: p.yaw,
+          animState: nextState,
+          weaponId: nextWeapon,
+          isGrounded: p.isGrounded ?? true,
+          isAiming: Boolean(p.isAiming),
+          isReloading: Boolean(p.isReloading),
+          isGrappling: Boolean(p.isGrappling),
+          lastFirePulse: p.firePulse ?? 0,
+          recoilImpulse: 0,
+          packetAge: 0,
           stride: 0,
         };
         this.remoteRigs.set(p.id, entry);
@@ -550,12 +622,33 @@ export class PlaygroundEngine {
           belt: p.vehicle?.ninjaBeltColor,
           skin: p.vehicle?.ninjaSkinColor,
           blade: p.vehicle?.ninjaBladeColor,
+          hair: p.vehicle?.ninjaHairColor,
+          mask: p.vehicle?.ninjaMaskColor,
+          eye: p.vehicle?.ninjaEyeColor,
         });
+        // Detectar pulso de disparo para reproducir recoil + fogonazo en remoto
+        const fp = p.firePulse ?? entry.lastFirePulse;
+        if (fp > entry.lastFirePulse) {
+          entry.lastFirePulse = fp;
+          entry.recoilImpulse = 0.85;
+          entry.rig.triggerMuzzleFlash(nextWeapon === 'shotgun' ? 1.45 : nextWeapon === 'smg' ? 0.8 : 0.95);
+        }
       }
       entry.targetX = p.x;
       entry.targetY = p.y;
       entry.targetZ = p.z;
+      entry.targetVx = p.vx;
+      entry.targetVy = p.vy;
+      entry.targetVz = p.vz;
       entry.targetYaw = p.yaw;
+      entry.targetPitch = p.pitch ?? 0;
+      entry.animState = nextState;
+      entry.weaponId = nextWeapon;
+      entry.isGrounded = p.isGrounded ?? (nextState !== 'jump' && nextState !== 'fall' && nextState !== 'mantle');
+      entry.isAiming = Boolean(p.isAiming);
+      entry.isReloading = Boolean(p.isReloading);
+      entry.isGrappling = Boolean(p.isGrappling);
+      entry.packetAge = 0;
       entry.rig.root.visible = p.alive;
     }
 
@@ -706,6 +799,7 @@ export class PlaygroundEngine {
 
     this.ammoByWeapon[this.weaponId] = curAmmo - 1;
     this.fireCooldown = spec.cooldown;
+    this.firePulse += 1;
 
     // Asegura matriz actualizada de la boca del arma antes de proyectar el rayo
     this.rig.root.updateMatrixWorld(true);
@@ -867,55 +961,69 @@ export class PlaygroundEngine {
       this.fpsAccum = 0;
     }
 
-    // Interpolar jugadores remotos LAN/P2P si hay sala activa
+    // Interpolar jugadores remotos LAN/P2P usando el MISMO controlador unificado que el jugador local
     for (const entry of this.remoteRigs.values()) {
+      entry.packetAge += dt;
+      // Predicción breve (dead reckoning) con decaimiento suave si un paquete llega tarde
+      const predT = Math.min(entry.packetAge, 0.2);
+      const decay = entry.packetAge > 0.35 ? Math.exp(-(entry.packetAge - 0.35) * 4.5) : 1.0;
+      const effVx = entry.targetVx * decay;
+      const effVy = entry.targetVy * decay;
+      const effVz = entry.targetVz * decay;
+
       const rx = entry.rig.root.position.x;
       const ry = entry.rig.root.position.y;
       const rz = entry.rig.root.position.z;
-      const nx = THREE.MathUtils.damp(rx, entry.targetX, 12, dt);
-      const ny = THREE.MathUtils.damp(ry, entry.targetY, 12, dt);
-      const nz = THREE.MathUtils.damp(rz, entry.targetZ, 12, dt);
-      const spd = Math.hypot(nx - rx, nz - rz) / Math.max(0.001, dt);
-      if (spd > 0.4) entry.stride += dt * (3.6 + spd * 0.72);
-      entry.rig.root.position.set(nx, ny, nz);
-      const pose = entry.animSM.update(
-        dt,
-        {
-          x: nx,
-          y: ny,
-          z: nz,
-          vx: (nx - rx) / Math.max(0.001, dt),
-          vy: 0,
-          vz: (nz - rz) / Math.max(0.001, dt),
-          speed: spd,
-          horizSpeed: spd,
-          groundY: ny,
-          grounded: true,
-          onRamp: false,
-          moveYaw: entry.targetYaw,
-          aimYaw: entry.targetYaw,
-          aimPitch: 0,
-          localMoveX: 0,
-          localMoveZ: spd / 12,
-          state: spd > 6.5 ? 'sprint' : spd > 0.4 ? 'walk' : 'idle',
-          slideActive: false,
-          slideProgress: 0,
-          slideSideSign: 1,
-          slideCooldownRatio: 0,
-          justStartedSlide: false,
-          justJumped: false,
-          justLanded: false,
-          landingImpact: 0,
-          anticipationRatio: 0,
-          strideCycle: entry.stride,
-          isSlideJumpBoosted: false,
-          justStartedMantle: false,
-          mantleActive: false,
-          mantleProgress: 0,
-        },
-        { adsBlend: 0.25, recoilImpulse: 0, hitImpulse: 0, hitFlash: 0 }
-      );
-      entry.rig.applyPose(pose, dt);
+      const nx = THREE.MathUtils.damp(rx, entry.targetX + effVx * predT, 13, dt);
+      const ny = THREE.MathUtils.damp(ry, entry.targetY + effVy * predT, 13, dt);
+      const nz = THREE.MathUtils.damp(rz, entry.targetZ + effVz * predT, 13, dt);
+
+      const spd = Math.hypot(effVx, effVz);
+      let yawDiff = entry.targetYaw - entry.curYaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      entry.curYaw += yawDiff * (1 - Math.exp(-14 * dt));
+
+      const desiredMoveYaw = spd > 0.4 ? Math.atan2(effVx, effVz) : entry.curYaw;
+      let mDiff = desiredMoveYaw - entry.moveYaw;
+      while (mDiff > Math.PI) mDiff -= Math.PI * 2;
+      while (mDiff < -Math.PI) mDiff += Math.PI * 2;
+      entry.moveYaw += mDiff * (1 - Math.exp(-12 * dt));
+
+      if (spd > 0.35 && entry.isGrounded && entry.animState !== 'slide') {
+        entry.stride += dt * (3.6 + spd * 0.78);
+      }
+      entry.recoilImpulse = THREE.MathUtils.damp(entry.recoilImpulse, 0, 15, dt);
+
+      const axes = computeLocalMoveAxes(effVx, effVz, entry.curYaw, this.tuning.sprintSpeed);
+      // Si el paquete está muy atrasado (>0.65s) y la velocidad ya decayó, pasa suavemente a idle
+      const effectiveState: LocomotionIntentState =
+        entry.packetAge > 0.65 && spd < 0.35 ? 'idle' : entry.animState;
+
+      applyCharacterAnimState(dt, entry.rig, entry.animSM, {
+        x: nx,
+        y: ny,
+        z: nz,
+        vx: effVx,
+        vy: effVy,
+        vz: effVz,
+        moveSpeed: spd,
+        strafeX: axes.strafeX,
+        forwardZ: axes.forwardZ,
+        moveYaw: entry.moveYaw,
+        aimYaw: entry.curYaw,
+        aimPitch: entry.targetPitch,
+        isGrounded: entry.isGrounded,
+        isSliding: effectiveState === 'slide',
+        isMantling: effectiveState === 'mantle',
+        isGrappling: entry.isGrappling,
+        isAiming: entry.isAiming,
+        isReloading: entry.isReloading,
+        weaponId: entry.weaponId,
+        stateOverride: effectiveState,
+        strideCycle: entry.stride,
+        recoilImpulse: entry.recoilImpulse,
+      });
     }
 
     // Modo Menú Principal / Lobby: órbita cinematográfica suave alrededor del personaje (sin combate)
@@ -923,46 +1031,29 @@ export class PlaygroundEngine {
       if (!this.menuFocusCharacter) {
         this.menuOrbitAngle += dt * 0.22;
       }
-      const idlePose = this.animSM.update(
-        dt,
-        {
-          x: this.movement.x,
-          y: this.movement.y,
-          z: this.movement.z,
-          vx: 0,
-          vy: 0,
-          vz: 0,
-          speed: 0,
-          horizSpeed: 0,
-          groundY: this.movement.y,
-          grounded: true,
-          onRamp: false,
-          moveYaw: Math.PI,
-          aimYaw: Math.PI,
-          aimPitch: 0,
-          localMoveX: 0,
-          localMoveZ: 0,
-          state: 'idle',
-          slideActive: false,
-          slideProgress: 0,
-          slideSideSign: 1,
-          slideCooldownRatio: 0,
-          justStartedSlide: false,
-          justJumped: false,
-          justLanded: false,
-          justStartedMantle: false,
-          mantleActive: false,
-          mantleProgress: 0,
-          landingImpact: 0,
-          anticipationRatio: 0,
-          strideCycle: 0,
-          isSlideJumpBoosted: false,
-        },
-        { adsBlend: this.menuFocusCharacter ? 0.35 : 0.05, recoilImpulse: 0, hitImpulse: 0, hitFlash: 0 }
-      );
-      this.rig.root.position.set(this.movement.x, this.movement.y, this.movement.z);
       this.rig.setHeadVisible(true);
-      this.rig.applyPose(idlePose, dt);
+      applyCharacterAnimState(dt, this.rig, this.animSM, {
+        x: this.movement.x,
+        y: this.movement.y,
+        z: this.movement.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        moveSpeed: 0,
+        strafeX: 0,
+        forwardZ: 0,
+        moveYaw: Math.PI,
+        aimYaw: Math.PI,
+        aimPitch: 0,
+        isGrounded: true,
+        isSliding: false,
+        isMantling: false,
+        isGrappling: false,
+        isAiming: this.menuFocusCharacter,
+        isReloading: false,
+        weaponId: this.weaponId,
+        adsBlend: this.menuFocusCharacter ? 0.35 : 0.05,
+      });
 
       const radius = this.menuFocusCharacter ? 3.15 : 5.4;
       const height = this.menuFocusCharacter ? 1.55 : 2.35;
@@ -1122,18 +1213,42 @@ export class PlaygroundEngine {
       this.fireShot();
     }
 
-    // 2. AnimStateMachine -> Pose mezclada con lerp/slerp y capa hit/recoil/gancho
-    const pose = this.animSM.update(dt, moveSnap, {
+    // 2. Controlador unificado de animaciones (mismo módulo para jugador, bots y jugadores remotos)
+    this.lastGrounded = moveSnap.grounded;
+    applyCharacterAnimState(dt, this.rig, this.animSM, {
+      x: moveSnap.x,
+      y: moveSnap.y,
+      z: moveSnap.z,
+      vx: moveSnap.vx,
+      vy: moveSnap.vy,
+      vz: moveSnap.vz,
+      moveSpeed: moveSnap.horizSpeed,
+      strafeX: moveSnap.localMoveX,
+      forwardZ: moveSnap.localMoveZ,
+      moveYaw: moveSnap.moveYaw,
+      aimYaw: moveSnap.aimYaw,
+      aimPitch: moveSnap.aimPitch,
+      isGrounded: moveSnap.grounded,
+      isSliding: moveSnap.slideActive,
+      isMantling: moveSnap.mantleActive,
+      isGrappling: grappleStep.pulling,
+      isAiming: this.adsBlend > 0.35,
+      isReloading: this.reloadTimer > 0,
+      weaponId: this.weaponId,
+      stateOverride: moveSnap.state,
+      onRamp: moveSnap.onRamp,
+      slideProgress: moveSnap.slideProgress,
+      slideSideSign: moveSnap.slideSideSign,
+      slideCooldownRatio: moveSnap.slideCooldownRatio,
+      mantleProgress: moveSnap.mantleProgress,
+      landingImpact: moveSnap.landingImpact,
+      anticipationRatio: moveSnap.anticipationRatio,
+      strideCycle: moveSnap.strideCycle,
       adsBlend: this.adsBlend,
       recoilImpulse: this.recoilImpulse,
       hitImpulse: this.hitImpulse,
       hitFlash: this.hitFlash,
-      grappleActive: grappleStep.pulling,
     });
-
-    // 3. AnimRig (aplica pivotes reales + ground-snap de pisada)
-    this.rig.root.position.set(moveSnap.x, moveSnap.y, moveSnap.z);
-    this.rig.applyPose(pose, dt);
 
     // 4. Actualizar cámara TPS (incluye pull-in contra muros) antes de orientar barras de vida de bots
     this.updateCamera(dt, moveSnap);
@@ -1450,6 +1565,11 @@ export class PlaygroundEngine {
     this.grapple.dispose();
     this.impactDecals.dispose();
     this.bots.dispose();
+    if (this.customGltf) {
+      this.rig.attachCustomGltf(null);
+      this.customGltf.dispose();
+      this.customGltf = null;
+    }
     this.rig.dispose();
     this.world.dispose();
     this.particles.dispose();

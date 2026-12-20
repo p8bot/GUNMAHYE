@@ -328,6 +328,13 @@ export class P2PClient {
       p.boostActive = msg.boostActive;
       p.onFoot = msg.onFoot;
       p.stance = msg.stance;
+      if (msg.animState) p.animState = msg.animState;
+      if (msg.weaponId) p.weaponId = msg.weaponId;
+      if (typeof msg.isGrounded === 'boolean') p.isGrounded = msg.isGrounded;
+      if (typeof msg.isAiming === 'boolean') p.isAiming = msg.isAiming;
+      if (typeof msg.isReloading === 'boolean') p.isReloading = msg.isReloading;
+      if (typeof msg.isGrappling === 'boolean') p.isGrappling = msg.isGrappling;
+      if (typeof msg.firePulse === 'number' && Number.isFinite(msg.firePulse)) p.firePulse = msg.firePulse;
     } else if (msg.type === 'update_profile') {
       p.name = (msg.playerName || p.name).slice(0, 16);
       p.vehicle = { ...msg.vehicle };
