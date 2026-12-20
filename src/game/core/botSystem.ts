@@ -8,8 +8,9 @@
  */
 
 import * as THREE from 'three';
-import { ARENA_HALF_SIZE } from '../../shared/protocol';
 import {
+  ACTIVE_HALF_SIZE,
+  ACTIVE_MAP,
   COVER_CRATES,
   isPointClearOfColliders,
   resolveCircleWorldCollisions,
@@ -39,24 +40,7 @@ const BOT_PALETTES: AnimRigColors[] = [
   { suit: '#334155', belt: '#ff6a1a', skin: '#e0a97d', blade: '#94a3b8' },
 ];
 
-// Puntos candidatos despejados alrededor de la plaza y detrás/junto a coberturas
-const SPAWN_CANDIDATES: Array<[number, number]> = [
-  [0, 1.5],
-  [-6.5, 4.2],
-  [6.5, 4.2],
-  [-6.5, -4.5],
-  [6.5, -4.5],
-  [0, -11.5],
-  [-15.5, 7.5],
-  [15.5, 7.5],
-  [-16.5, -8.5],
-  [16.5, -8.5],
-  [-7.5, -14.5],
-  [7.5, -14.5],
-  [0, 14.2],
-  [-12.5, 16.5],
-  [12.5, 16.5],
-];
+// Los spawns específicos de cada mapa se leen en tiempo real desde `ACTIVE_MAP.botSpawns`.
 
 const BOT_BODY_RADIUS = 0.56;
 const BOT_BODY_HEIGHT = 1.38;
@@ -239,32 +223,33 @@ export class BotManager {
   }
 
   private pickClearSpawn(playerX: number, playerZ: number): { x: number; y: number; z: number } {
-    // 1. Probar puntos curados primero
-    const shuffled = [...SPAWN_CANDIDATES].sort(() => Math.random() - 0.5);
-    for (const [cx, cz] of shuffled) {
-      if (!isPointClearOfColliders(cx, cz, 1.35)) continue;
-      if (Math.hypot(cx - playerX, cz - playerZ) < 8.5) continue;
-      const tooClose = this.bots.some((b) => Math.hypot(b.x - cx, b.z - cz) < 3.4);
+    // 1. Probar los puntos de spawn diseñados para el mapa activo (incluyen azoteas y pasarelas)
+    const shuffled = [...ACTIVE_MAP.botSpawns].sort(() => Math.random() - 0.5);
+    for (const [cx, cy, cz] of shuffled) {
+      if (!isPointClearOfColliders(cx, cz, 1.0, cy + 0.1)) continue;
+      if (Math.hypot(cx - playerX, cz - playerZ) < 7.0 && cy < 2.0) continue;
+      const tooClose = this.bots.some((b) => Math.hypot(b.x - cx, b.z - cz) < 3.2 && Math.abs(b.y - cy) < 2.0);
       if (tooClose) continue;
-      const g = sampleGroundHeight(cx, cz);
-      return { x: cx, y: g.height, z: cz };
+      const g = sampleGroundHeight(cx, cz, cy + 0.8);
+      return { x: cx, y: Math.max(cy, g.height), z: cz };
     }
 
-    // 2. Fallback por anillo despejado alrededor del centro
-    for (let i = 0; i < 24; i++) {
-      const ang = (i / 24) * Math.PI * 2 + Math.random() * 0.2;
-      const rad = 11 + (i % 3) * 5.5;
+    // 2. Fallback despejado alrededor del centro del mapa activo
+    const fallbackMax = Math.min(20, ACTIVE_HALF_SIZE - 8);
+    for (let i = 0; i < 20; i++) {
+      const ang = (i / 20) * Math.PI * 2 + Math.random() * 0.2;
+      const rad = 8 + (i % 3) * (fallbackMax * 0.28);
       const rx = Math.cos(ang) * rad;
       const rz = Math.sin(ang) * rad;
-      if (!isPointClearOfColliders(rx, rz, 1.35)) continue;
-      if (Math.hypot(rx - playerX, rz - playerZ) < 7.0) continue;
+      if (!isPointClearOfColliders(rx, rz, 1.1, 0)) continue;
+      if (Math.hypot(rx - playerX, rz - playerZ) < 6.0) continue;
       const tooClose = this.bots.some((b) => Math.hypot(b.x - rx, b.z - rz) < 2.8);
       if (tooClose) continue;
-      const g = sampleGroundHeight(rx, rz);
+      const g = sampleGroundHeight(rx, rz, 0.5);
       return { x: rx, y: g.height, z: rz };
     }
 
-    const g = sampleGroundHeight(0, 0);
+    const g = sampleGroundHeight(0, 0, 0.5);
     return { x: 0, y: g.height, z: 0 };
   }
 
@@ -411,20 +396,24 @@ export class BotManager {
         b.strafePhase += dt * 1.85;
         if (b.coverTimer <= 0 || b.damageBurstTimer > 0) {
           b.coverTimer = 2.1 + Math.random() * 1.6;
-          // Buscar una cobertura cercana para asomarse/cubrirse o flanquear
-          const pick = COVER_CRATES[Math.floor(Math.random() * COVER_CRATES.length)];
-          const awayLen = Math.hypot(pick.x - playerX, pick.z - playerZ) || 1;
-          const ox = ((pick.x - playerX) / awayLen) * (2.2 + Math.random() * 1.4);
-          const oz = ((pick.z - playerZ) / awayLen) * (2.2 + Math.random() * 1.4);
-          const sideSign = Math.random() < 0.5 ? -1 : 1;
-          const cx = pick.x + ox + (-oz * 0.65) * sideSign;
-          const cz = pick.z + oz + (ox * 0.65) * sideSign;
-          if (isPointClearOfColliders(cx, cz, 1.0)) {
-            b.coverTargetX = cx;
-            b.coverTargetZ = cz;
-          } else {
-            b.coverTargetX = b.anchorX + (Math.random() - 0.5) * 9;
-            b.coverTargetZ = b.anchorZ + (Math.random() - 0.5) * 9;
+          // Buscar una cobertura cercana al mismo nivel para asomarse/cubrirse o flanquear
+          const levelCovers = COVER_CRATES.filter((c) => Math.abs((c.baseY ?? 0) - b.y) < 1.8);
+          const pool = levelCovers.length > 0 ? levelCovers : COVER_CRATES;
+          if (pool.length > 0) {
+            const pick = pool[Math.floor(Math.random() * pool.length)];
+            const awayLen = Math.hypot(pick.x - playerX, pick.z - playerZ) || 1;
+            const ox = ((pick.x - playerX) / awayLen) * (2.2 + Math.random() * 1.4);
+            const oz = ((pick.z - playerZ) / awayLen) * (2.2 + Math.random() * 1.4);
+            const sideSign = Math.random() < 0.5 ? -1 : 1;
+            const cx = pick.x + ox + (-oz * 0.65) * sideSign;
+            const cz = pick.z + oz + (ox * 0.65) * sideSign;
+            if (isPointClearOfColliders(cx, cz, 0.9, b.y + 0.1)) {
+              b.coverTargetX = cx;
+              b.coverTargetZ = cz;
+            } else {
+              b.coverTargetX = b.anchorX + (Math.random() - 0.5) * 6;
+              b.coverTargetZ = b.anchorZ + (Math.random() - 0.5) * 6;
+            }
           }
           b.strafeDir = -b.strafeDir;
         }
@@ -492,12 +481,17 @@ export class BotManager {
       b.vx = col.vx;
       b.vz = col.vz;
 
-      const lim = ARENA_HALF_SIZE - 3;
+      const lim = ACTIVE_HALF_SIZE - 3;
       b.x = THREE.MathUtils.clamp(b.x, -lim, lim);
       b.z = THREE.MathUtils.clamp(b.z, -lim, lim);
 
-      const g = sampleGroundHeight(b.x, b.z);
-      b.y = g.height;
+      const g = sampleGroundHeight(b.x, b.z, b.y + 0.35);
+      // Evita que los bots se queden flotando si salen de un tejado
+      if (g.height < b.y - 0.8) {
+        b.y = Math.max(g.height, b.y - 12 * dt);
+      } else {
+        b.y = g.height;
+      }
 
       const hSpd = Math.hypot(b.vx, b.vz);
       if (hSpd > 0.35) {
@@ -537,6 +531,9 @@ export class BotManager {
         justStartedSlide: false,
         justJumped: false,
         justLanded: false,
+        justStartedMantle: false,
+        mantleActive: false,
+        mantleProgress: 0,
         landingImpact: 0,
         anticipationRatio: 0,
         strideCycle: b.strideCycle,

@@ -17,10 +17,13 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEngine } from '../audio/SoundEngine';
 import { ParticlePool } from '../effects/ParticlePool';
 import { createProceduralTextures, type ProceduralTexturePack } from '../textures/ProceduralTextures';
+import { ACTIVE_MAP, loadActiveMap, type MapId } from '../world/MapLayout';
 import { buildWorld, type WorldRefs } from '../world/WorldBuilder';
-import { createAnimRig, type AnimRig } from './animRig';
+import type { PlayerNetState } from '../../shared/protocol';
+import { createAnimRig, type AnimRig, type AnimRigColors } from './animRig';
 import { AnimStateMachine } from './animStateMachine';
 import { BotManager, MAX_PRACTICE_BOTS, type BotBehavior } from './botSystem';
+import { GrappleAbility, type GrappleConfig } from './grappleAbility';
 import {
   DEFAULT_MOVEMENT_TUNING,
   MovementController,
@@ -38,6 +41,7 @@ import {
 } from './weaponSystem';
 
 export type HitmarkerKind = 'none' | 'body' | 'head' | 'kill';
+export type AppScreenMode = 'menu' | 'hud_editor' | 'playing' | 'paused';
 
 export interface PlaygroundHudSnapshot {
   fps: number;
@@ -58,6 +62,14 @@ export interface PlaygroundHudSnapshot {
   botBehavior: BotBehavior;
   showHitboxes: boolean;
   paused: boolean;
+  mode: AppScreenMode;
+  mapId: MapId;
+  grappleEnabled: boolean;
+  grappleActive: boolean;
+  grappleInRange: boolean;
+  grappleCooldownRatio: number;
+  grappleCooldownLeft: number;
+  grappleIsLedge: boolean;
 }
 
 export interface PlaygroundTouchInput {
@@ -81,6 +93,7 @@ const _camTarget = new THREE.Vector3();
 const _camPivot = new THREE.Vector3();
 const _camPullDir = new THREE.Vector3();
 const _muzzlePos = new THREE.Vector3();
+const _grappleHandPos = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
 
 function detectSoftwareGl(): boolean {
@@ -103,6 +116,7 @@ export class PlaygroundEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private sunLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
   private textures: ProceduralTexturePack;
   private world: WorldRefs;
   private particles: ParticlePool;
@@ -116,11 +130,18 @@ export class PlaygroundEngine {
   private animSM = new AnimStateMachine();
   private rig: AnimRig;
   private bots: BotManager;
+  private grapple: GrappleAbility;
+  private currentMapId: MapId = 'rooftops';
 
-  // Tuning en vivo y pausa
+  // Estado explícito de pantalla: SIEMPRE arranca en 'menu' (nunca directo en combate)
   private tuning: MovementTuning = { ...DEFAULT_MOVEMENT_TUNING };
   private shadowsEnabled = true;
-  private paused = false;
+  private mode: AppScreenMode = 'menu';
+  private paused = true;
+  private lookSensitivity = 1.0;
+  private menuOrbitAngle = 0.42;
+  private menuFocusCharacter = false;
+  private remoteRigs = new Map<string, { rig: AnimRig; animSM: AnimStateMachine; targetX: number; targetY: number; targetZ: number; targetYaw: number; stride: number }>();
 
   // Sistema de armas
   private weaponId: PlayerWeaponId = 'rifle';
@@ -234,8 +255,8 @@ export class PlaygroundEngine {
     this.camera = new THREE.PerspectiveCamera(this.tuning.baseFov, aspect, 0.25, 680);
 
     // Iluminación ligera: hemisférica + sol 1024x1024 suave
-    const hemi = new THREE.HemisphereLight('#c4e2ff', '#7d7468', 0.96);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight('#c4e2ff', '#7d7468', 0.96);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight('#fff2d6', 2.0);
     this.sunLight.position.set(48, 68, 38);
@@ -257,9 +278,11 @@ export class PlaygroundEngine {
     rim.position.set(-40, 28, -36);
     this.scene.add(rim);
 
-    // Arena + coberturas sólidas + marcas de impacto ligeras
+    // Arena + coberturas sólidas + marcas de impacto ligeras (inicia en Azoteas)
+    const startMap = loadActiveMap(this.currentMapId);
+    this.applyMapTheme(startMap);
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
-    this.world = buildWorld(this.textures);
+    this.world = buildWorld(this.textures, startMap);
     this.scene.add(this.world.root);
 
     this.particles = new ParticlePool();
@@ -270,14 +293,16 @@ export class PlaygroundEngine {
 
     this.sound = new SoundEngine();
 
-    // Personaje articulado (ninja personalizable)
+    // Personaje articulado (ninja personalizable) + habilidad táctica de Gancho independiente
     this.rig = createAnimRig(this.textures.contactShadow);
     this.rig.setWeaponStyle(this.weaponId);
-    this.movement.reset();
+    this.grapple = new GrappleAbility(this.scene);
+    this.movement.resetAt(startMap.playerSpawn.x, startMap.playerSpawn.y, startMap.playerSpawn.z, startMap.playerSpawn.yaw);
+    this.aimYaw = startMap.playerSpawn.yaw;
     this.rig.root.position.set(this.movement.x, this.movement.y, this.movement.z);
     this.scene.add(this.rig.root);
 
-    // Bots de práctica (inicia con 2 bots en modo strafe listos para probar armas y coberturas)
+    // Bots de práctica (inicia con 2 bots en modo strafe listos para probar armas, coberturas y gancho)
     this.bots = new BotManager(this.scene, this.textures.contactShadow);
     this.bots.setBehavior('strafe');
     this.bots.setCount(2, this.movement.x, this.movement.z);
@@ -320,9 +345,119 @@ export class PlaygroundEngine {
     this.sunLight.castShadow = enabled;
   }
 
-  public setPaused(paused: boolean) {
-    this.paused = paused;
-    if (paused) {
+  private applyMapTheme(def: typeof ACTIVE_MAP) {
+    this.scene.background = new THREE.Color(def.theme.fogColor);
+    this.scene.fog = new THREE.Fog(def.theme.fogColor, def.theme.fogNear, def.theme.fogFar);
+    this.hemiLight.color.set(def.theme.hemiSky);
+    this.hemiLight.groundColor.set(def.theme.hemiGround);
+    this.sunLight.color.set(def.theme.sunColor);
+    this.sunLight.intensity = def.theme.sunIntensity;
+  }
+
+  public setMap(mapId: MapId) {
+    if (this.currentMapId === mapId) return;
+    this.currentMapId = mapId;
+
+    // 1. Cancelar cualquier gancho/cuerda activa para evitar anclajes fantasma
+    this.grapple.cancel();
+    this.grapple.resetCooldown();
+
+    // 2. Limpiar entradas/estados transitorios de combate sin tocar HUD, audio, sensibilidad ni personaje
+    this.queuedJump = false;
+    this.queuedSlide = false;
+    this.prevSlideHeld = false;
+    this.mouseFireHeld = false;
+    this.mouseAdsHeld = false;
+    this.adsToggle = false;
+    this.adsBlend = 0;
+    this.touch = { moveX: 0, moveY: 0, sprint: false, fire: false, slideHeld: false, ads: false };
+    this.fovKick = 0;
+    this.camRoll = 0;
+    this.camLandDip = 0;
+    this.camShake = 0;
+    this.recoilImpulse = 0;
+    this.recoilPitch = 0;
+    this.hitImpulse = 0;
+    this.hitFlash = 0;
+    this.hitmarker = 0;
+    this.hitmarkerKind = 'none';
+    this.lastMoveState = 'idle';
+
+    // 3. Cargar nuevos colisionadores unificados (worldColliders) y tema visual
+    const def = loadActiveMap(mapId);
+    this.applyMapTheme(def);
+
+    // 4. Recargar solo geometría de la arena y limpiar marcas/trazadoras viejas
+    this.scene.remove(this.world.root);
+    this.world.dispose();
+    this.world = buildWorld(this.textures, def);
+    this.scene.add(this.world.root);
+    this.world.root.updateMatrixWorld(true);
+    this.impactDecals.clear();
+    for (const t of this.tracers) {
+      this.scene.remove(t.mesh);
+      t.mat.dispose();
+    }
+    this.tracers = [];
+
+    // 5. Reposicionar jugador y bots en spawns despejados del nuevo mapa
+    this.movement.resetAt(def.playerSpawn.x, def.playerSpawn.y, def.playerSpawn.z, def.playerSpawn.yaw);
+    this.aimYaw = def.playerSpawn.yaw;
+    this.aimPitch = 0.04;
+    this.rig.root.position.set(this.movement.x, this.movement.y, this.movement.z);
+    this.rig.root.rotation.set(0, def.playerSpawn.yaw, 0);
+    this.bots.resetAll(this.movement.x, this.movement.z);
+
+    // 6. Reubicar cámara detrás del nuevo spawn para mostrar el mapa recién cargado al instante
+    const fx = -Math.sin(this.aimYaw);
+    const fz = -Math.cos(this.aimYaw);
+    const rx = Math.cos(this.aimYaw);
+    const rz = -Math.sin(this.aimYaw);
+    this.camera.position.set(
+      this.movement.x - fx * this.camBack + rx * this.camShoulder,
+      this.movement.y + this.camHeight,
+      this.movement.z - fz * this.camBack + rz * this.camShoulder
+    );
+    this.camera.lookAt(
+      this.movement.x + fx * 10,
+      this.movement.y + 1.4,
+      this.movement.z + fz * 10
+    );
+
+    this.emitHud();
+  }
+
+  public setGrappleConfig(partial: Partial<GrappleConfig>) {
+    this.grapple.setConfig(partial);
+    this.emitHud();
+  }
+
+  public triggerGrapple() {
+    if (this.paused) return;
+    this.sound.unlock();
+    this.camera.getWorldDirection(_camDir);
+    const res = this.grapple.tryTrigger(
+      this.camera.position,
+      _camDir,
+      this.movement.x,
+      this.movement.y,
+      this.movement.z
+    );
+    if (res === 'fired') {
+      this.sound.playGrappleFire();
+      this.fovKick = Math.max(this.fovKick, 10.5);
+      this.particles.spawnSparks(this.movement.x, this.movement.y + 1.0, this.movement.z, 5, 0x38bdf8);
+    } else if (res === 'released') {
+      this.sound.playGrappleRelease();
+    }
+    this.emitHud();
+  }
+
+  public setMode(nextMode: AppScreenMode) {
+    this.mode = nextMode;
+    this.paused = nextMode !== 'playing';
+    if (this.paused) {
+      this.grapple.cancel();
       this.mouseFireHeld = false;
       this.mouseAdsHeld = false;
       this.isDragging = false;
@@ -331,8 +466,93 @@ export class PlaygroundEngine {
     this.emitHud();
   }
 
+  public setPaused(paused: boolean) {
+    this.setMode(paused ? 'paused' : 'playing');
+  }
+
   public togglePause() {
-    this.setPaused(!this.paused);
+    if (this.mode === 'playing') this.setMode('paused');
+    else if (this.mode === 'paused') this.setMode('playing');
+  }
+
+  public setLookSensitivity(sens: number) {
+    this.lookSensitivity = Math.max(0.4, Math.min(2.0, sens));
+  }
+
+  public setRigColors(colors: Partial<AnimRigColors>) {
+    this.rig.setColors(colors);
+  }
+
+  public setMenuFocusCharacter(focused: boolean) {
+    this.menuFocusCharacter = focused;
+    if (focused) this.menuOrbitAngle = 0.12;
+  }
+
+  public orbitMenu(dx: number) {
+    this.menuOrbitAngle -= dx * 0.011;
+  }
+
+  public getLocalNetSnapshot() {
+    return {
+      x: this.movement.x,
+      y: this.movement.y,
+      z: this.movement.z,
+      yaw: this.aimYaw,
+      pitch: this.aimPitch,
+      vx: this.movement.vx,
+      vy: this.movement.vy,
+      vz: this.movement.vz,
+      speed: Math.hypot(this.movement.vx, this.movement.vz),
+      stance: (this.lastMoveState === 'slide' ? 'slide' : 'stand') as 'stand' | 'crouch' | 'slide',
+    };
+  }
+
+  public syncRemotePlayers(players: PlayerNetState[], localId: string) {
+    const aliveIds = new Set<string>();
+    for (const p of players) {
+      if (p.id === localId) continue;
+      aliveIds.add(p.id);
+      let entry = this.remoteRigs.get(p.id);
+      if (!entry) {
+        const rig = createAnimRig(this.textures.contactShadow, {
+          suit: p.vehicle?.ninjaSuitColor || '#1e3a8a',
+          belt: p.vehicle?.ninjaBeltColor || '#38bdf8',
+          skin: p.vehicle?.ninjaSkinColor || '#ffd1b3',
+          blade: p.vehicle?.ninjaBladeColor || '#cbd5e1',
+        });
+        this.scene.add(rig.root);
+        entry = {
+          rig,
+          animSM: new AnimStateMachine(),
+          targetX: p.x,
+          targetY: p.y,
+          targetZ: p.z,
+          targetYaw: p.yaw,
+          stride: 0,
+        };
+        this.remoteRigs.set(p.id, entry);
+      } else {
+        entry.rig.setColors({
+          suit: p.vehicle?.ninjaSuitColor,
+          belt: p.vehicle?.ninjaBeltColor,
+          skin: p.vehicle?.ninjaSkinColor,
+          blade: p.vehicle?.ninjaBladeColor,
+        });
+      }
+      entry.targetX = p.x;
+      entry.targetY = p.y;
+      entry.targetZ = p.z;
+      entry.targetYaw = p.yaw;
+      entry.rig.root.visible = p.alive;
+    }
+
+    for (const [id, entry] of this.remoteRigs.entries()) {
+      if (!aliveIds.has(id)) {
+        this.scene.remove(entry.rig.root);
+        entry.rig.dispose();
+        this.remoteRigs.delete(id);
+      }
+    }
   }
 
   public selectWeapon(id: PlayerWeaponId) {
@@ -400,8 +620,8 @@ export class PlaygroundEngine {
   }
 
   public addLookDelta(dx: number, dy: number) {
-    if (this.paused) return;
-    const sens = THREE.MathUtils.lerp(1.0, 0.45, this.adsBlend);
+    if (this.mode !== 'playing') return;
+    const sens = THREE.MathUtils.lerp(1.0, 0.45, this.adsBlend) * this.lookSensitivity;
     this.aimYaw -= dx * 0.0052 * sens;
     this.aimPitch = THREE.MathUtils.clamp(this.aimPitch - dy * 0.004 * sens, -0.52, 0.56);
   }
@@ -409,6 +629,15 @@ export class PlaygroundEngine {
   public triggerJump() {
     if (this.paused) return;
     this.sound.unlock();
+    // Si está enganchado, soltar en el aire conserva el impulso + pequeño salto extra
+    if (this.grapple.isActive) {
+      this.grapple.release();
+      this.movement.vy = Math.max(this.movement.vy, 9.2);
+      this.sound.playGrappleRelease();
+      this.sound.playJump();
+      this.fovKick = Math.max(this.fovKick, 8.5);
+      return;
+    }
     this.queuedJump = true;
   }
 
@@ -433,8 +662,14 @@ export class PlaygroundEngine {
   }
 
   public resetPosition() {
-    this.movement.reset();
-    this.aimYaw = Math.PI;
+    this.grapple.cancel();
+    this.movement.resetAt(
+      ACTIVE_MAP.playerSpawn.x,
+      ACTIVE_MAP.playerSpawn.y,
+      ACTIVE_MAP.playerSpawn.z,
+      ACTIVE_MAP.playerSpawn.yaw
+    );
+    this.aimYaw = ACTIVE_MAP.playerSpawn.yaw;
     this.aimPitch = 0.05;
     this.camRoll = 0;
     this.camLandDip = 0;
@@ -570,6 +805,7 @@ export class PlaygroundEngine {
 
   private emitHud() {
     const spec = PLAYER_WEAPONS[this.weaponId];
+    const gState = this.grapple.getHudState();
     this.onHud({
       fps: this.fpsValue,
       state: this.lastMoveState,
@@ -589,6 +825,14 @@ export class PlaygroundEngine {
       botBehavior: this.bots.currentBehavior,
       showHitboxes: this.bots.hitboxesVisible,
       paused: this.paused,
+      mode: this.mode,
+      mapId: this.currentMapId,
+      grappleEnabled: gState.enabled,
+      grappleActive: gState.active,
+      grappleInRange: gState.inRange,
+      grappleCooldownRatio: gState.cooldownRatio,
+      grappleCooldownLeft: gState.cooldownLeft,
+      grappleIsLedge: gState.isLedgeTarget,
     });
   }
 
@@ -607,8 +851,125 @@ export class PlaygroundEngine {
       this.fpsAccum = 0;
     }
 
-    // Si está en pausa, congelamos física/IA pero seguimos renderizando para ver cambios en vivo de bots/hitboxes
-    if (this.paused) {
+    // Interpolar jugadores remotos LAN/P2P si hay sala activa
+    for (const entry of this.remoteRigs.values()) {
+      const rx = entry.rig.root.position.x;
+      const ry = entry.rig.root.position.y;
+      const rz = entry.rig.root.position.z;
+      const nx = THREE.MathUtils.damp(rx, entry.targetX, 12, dt);
+      const ny = THREE.MathUtils.damp(ry, entry.targetY, 12, dt);
+      const nz = THREE.MathUtils.damp(rz, entry.targetZ, 12, dt);
+      const spd = Math.hypot(nx - rx, nz - rz) / Math.max(0.001, dt);
+      if (spd > 0.4) entry.stride += dt * (3.6 + spd * 0.72);
+      entry.rig.root.position.set(nx, ny, nz);
+      const pose = entry.animSM.update(
+        dt,
+        {
+          x: nx,
+          y: ny,
+          z: nz,
+          vx: (nx - rx) / Math.max(0.001, dt),
+          vy: 0,
+          vz: (nz - rz) / Math.max(0.001, dt),
+          speed: spd,
+          horizSpeed: spd,
+          groundY: ny,
+          grounded: true,
+          onRamp: false,
+          moveYaw: entry.targetYaw,
+          aimYaw: entry.targetYaw,
+          aimPitch: 0,
+          localMoveX: 0,
+          localMoveZ: spd / 12,
+          state: spd > 6.5 ? 'sprint' : spd > 0.4 ? 'walk' : 'idle',
+          slideActive: false,
+          slideProgress: 0,
+          slideSideSign: 1,
+          slideCooldownRatio: 0,
+          justStartedSlide: false,
+          justJumped: false,
+          justLanded: false,
+          landingImpact: 0,
+          anticipationRatio: 0,
+          strideCycle: entry.stride,
+          isSlideJumpBoosted: false,
+          justStartedMantle: false,
+          mantleActive: false,
+          mantleProgress: 0,
+        },
+        { adsBlend: 0.25, recoilImpulse: 0, hitImpulse: 0, hitFlash: 0 }
+      );
+      entry.rig.applyPose(pose, dt);
+    }
+
+    // Modo Menú Principal / Lobby: órbita cinematográfica suave alrededor del personaje (sin combate)
+    if (this.mode === 'menu') {
+      if (!this.menuFocusCharacter) {
+        this.menuOrbitAngle += dt * 0.22;
+      }
+      const idlePose = this.animSM.update(
+        dt,
+        {
+          x: this.movement.x,
+          y: this.movement.y,
+          z: this.movement.z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          speed: 0,
+          horizSpeed: 0,
+          groundY: this.movement.y,
+          grounded: true,
+          onRamp: false,
+          moveYaw: Math.PI,
+          aimYaw: Math.PI,
+          aimPitch: 0,
+          localMoveX: 0,
+          localMoveZ: 0,
+          state: 'idle',
+          slideActive: false,
+          slideProgress: 0,
+          slideSideSign: 1,
+          slideCooldownRatio: 0,
+          justStartedSlide: false,
+          justJumped: false,
+          justLanded: false,
+          justStartedMantle: false,
+          mantleActive: false,
+          mantleProgress: 0,
+          landingImpact: 0,
+          anticipationRatio: 0,
+          strideCycle: 0,
+          isSlideJumpBoosted: false,
+        },
+        { adsBlend: this.menuFocusCharacter ? 0.35 : 0.05, recoilImpulse: 0, hitImpulse: 0, hitFlash: 0 }
+      );
+      this.rig.root.position.set(this.movement.x, this.movement.y, this.movement.z);
+      this.rig.applyPose(idlePose, dt);
+
+      const radius = this.menuFocusCharacter ? 3.15 : 5.4;
+      const height = this.menuFocusCharacter ? 1.55 : 2.35;
+      const offsetX = this.menuFocusCharacter ? 0 : -1.1;
+      const targetX = this.movement.x + offsetX;
+      const targetY = this.movement.y + (this.menuFocusCharacter ? 1.05 : 1.15);
+      const targetZ = this.movement.z;
+
+      const desiredX = this.movement.x + Math.sin(this.menuOrbitAngle + Math.PI) * radius;
+      const desiredZ = this.movement.z + Math.cos(this.menuOrbitAngle + Math.PI) * radius;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredX, 6, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.movement.y + height, 6, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredZ, 6, dt);
+      this.camera.lookAt(targetX, targetY, targetZ);
+
+      this.sunLight.position.set(this.movement.x + 48, 68, this.movement.z + 38);
+      this.sunLight.target.position.set(this.movement.x, this.movement.y, this.movement.z);
+      this.renderer.render(this.scene, this.camera);
+      this.scheduleNext();
+      return;
+    }
+
+    // Si está en pausa o editando HUD, congelamos física/IA pero seguimos renderizando en vivo
+    if (this.mode !== 'playing') {
       this.renderer.render(this.scene, this.camera);
       this.scheduleNext();
       return;
@@ -636,7 +997,36 @@ export class PlaygroundEngine {
       this.touch.sprint ||
       Math.hypot(this.touch.moveX, this.touch.moveY) > 0.85;
 
-    // 1. MovementController (física, colisiones contra WORLD_COLLIDERS, buffers, ground-snap)
+    // 0. Actualizar gancho táctico (probe continuo + tirón físico + cuerda 3D desde mano libre)
+    this.rig.root.updateMatrixWorld(true);
+    this.rig.grapplePoint.getWorldPosition(_grappleHandPos);
+    this.camera.getWorldDirection(_camDir);
+    this.grapple.probe(
+      this.camera.position,
+      _camDir,
+      this.movement.x,
+      this.movement.y,
+      this.movement.z,
+      this.mode === 'playing'
+    );
+    const grappleStep = this.grapple.step(
+      dt,
+      _grappleHandPos,
+      this.movement.x,
+      this.movement.y,
+      this.movement.z
+    );
+    if (grappleStep.finished) {
+      if (grappleStep.mantleLedge) {
+        this.movement.startMantle(grappleStep.mantleLedge);
+        this.sound.playMantle();
+      } else {
+        this.movement.vy = Math.max(this.movement.vy, grappleStep.vy);
+        this.sound.playGrappleRelease();
+      }
+    }
+
+    // 1. MovementController (física, colisiones contra WORLD_COLLIDERS, techos, mantle, buffers)
     const moveSnap = this.movement.step(
       dt,
       {
@@ -648,6 +1038,10 @@ export class PlaygroundEngine {
         slideHeld,
         aimYaw: this.aimYaw,
         aimPitch: this.aimPitch,
+        grapplePulling: grappleStep.pulling,
+        grappleVx: grappleStep.vx,
+        grappleVy: grappleStep.vy,
+        grappleVz: grappleStep.vz,
       },
       this.tuning
     );
@@ -655,6 +1049,9 @@ export class PlaygroundEngine {
     this.lastMoveState = moveSnap.state;
     this.lastSlideCooldownRatio = moveSnap.slideCooldownRatio;
 
+    if (moveSnap.justStartedMantle) {
+      this.sound.playMantle();
+    }
     if (moveSnap.justStartedSlide) {
       this.sound.playSlide();
       this.fovKick = Math.max(this.fovKick, 9.5);
@@ -689,7 +1086,7 @@ export class PlaygroundEngine {
       }
     }
 
-    // Overlays aditivos (ADS, Hit, Recoil)
+    // Overlays aditivos (ADS, Hit, Recoil, Gancho)
     const adsWant = this.adsToggle || this.mouseAdsHeld || this.touch.ads;
     this.adsBlend = THREE.MathUtils.damp(this.adsBlend, adsWant ? 1 : 0, 12, dt);
     this.recoilImpulse = THREE.MathUtils.damp(this.recoilImpulse, 0, this.weaponId === 'shotgun' ? 10 : 16, dt);
@@ -698,21 +1095,23 @@ export class PlaygroundEngine {
     this.hitFlash = THREE.MathUtils.damp(this.hitFlash, 0, 10, dt);
     this.camLandDip = THREE.MathUtils.damp(this.camLandDip, 0, 10, dt);
     this.camShake = THREE.MathUtils.damp(this.camShake, 0, 14, dt);
-    this.fovKick = THREE.MathUtils.damp(this.fovKick, 0, 6.5, dt);
+    const grappleFovTarget = grappleStep.pulling ? 9.0 : 0;
+    this.fovKick = THREE.MathUtils.damp(this.fovKick, grappleFovTarget, grappleStep.pulling ? 9 : 6.5, dt);
     this.hitmarker = Math.max(0, this.hitmarker - dt);
     if (this.hitmarker <= 0) this.hitmarkerKind = 'none';
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
 
-    if (this.mouseFireHeld || this.keys.has('KeyF') || this.touch.fire) {
+    if ((this.mouseFireHeld || this.keys.has('KeyF') || this.touch.fire) && !moveSnap.mantleActive) {
       this.fireShot();
     }
 
-    // 2. AnimStateMachine -> Pose mezclada con lerp/slerp y capa hit/recoil
+    // 2. AnimStateMachine -> Pose mezclada con lerp/slerp y capa hit/recoil/gancho
     const pose = this.animSM.update(dt, moveSnap, {
       adsBlend: this.adsBlend,
       recoilImpulse: this.recoilImpulse,
       hitImpulse: this.hitImpulse,
       hitFlash: this.hitFlash,
+      grappleActive: grappleStep.pulling,
     });
 
     // 3. AnimRig (aplica pivotes reales + ground-snap de pisada)
@@ -759,6 +1158,7 @@ export class PlaygroundEngine {
     if (this.hudTimer <= 0) {
       this.hudTimer = 0.065;
       const spec = PLAYER_WEAPONS[this.weaponId];
+      const gState = this.grapple.getHudState();
       this.onHud({
         fps: this.fpsValue,
         state: moveSnap.state,
@@ -778,6 +1178,14 @@ export class PlaygroundEngine {
         botBehavior: this.bots.currentBehavior,
         showHitboxes: this.bots.hitboxesVisible,
         paused: this.paused,
+        mode: this.mode,
+        mapId: this.currentMapId,
+        grappleEnabled: gState.enabled,
+        grappleActive: gState.active,
+        grappleInRange: gState.inRange,
+        grappleCooldownRatio: gState.cooldownRatio,
+        grappleCooldownLeft: gState.cooldownLeft,
+        grappleIsLedge: gState.isLedgeTarget,
       });
     }
 
@@ -974,7 +1382,13 @@ export class PlaygroundEngine {
       this.scene.remove(t.mesh);
       t.mat.dispose();
     }
+    for (const entry of this.remoteRigs.values()) {
+      this.scene.remove(entry.rig.root);
+      entry.rig.dispose();
+    }
+    this.remoteRigs.clear();
     this.tracerGeo.dispose();
+    this.grapple.dispose();
     this.impactDecals.dispose();
     this.bots.dispose();
     this.rig.dispose();

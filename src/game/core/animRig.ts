@@ -85,6 +85,7 @@ export interface AnimRigColors {
 export interface AnimRig {
   root: THREE.Group;
   muzzlePoint: THREE.Object3D;
+  grapplePoint: THREE.Object3D;
   triggerMuzzleFlash: (scaleMult?: number) => void;
   setWeaponStyle: (style: 'rifle' | 'shotgun' | 'smg') => void;
   setColors: (colors: Partial<AnimRigColors>) => void;
@@ -409,6 +410,21 @@ export function createAnimRig(contactShadowTex: THREE.CanvasTexture, initialColo
   const armR = buildArm(0.29, true);
   const muzzlePoint = armR.muzzlePoint!;
 
+  // Pistola de gancho compacta en la muñeca/mano libre izquierda (accesorio táctico, no arma)
+  const grappleGadget = new THREE.Group();
+  grappleGadget.position.set(0, -0.25, 0.055);
+  const gBody = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.072, 0.16), gunMat);
+  const gNozzle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.022, 0.028, 0.09, 6).rotateX(Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+  );
+  gNozzle.position.set(0, 0.008, 0.1);
+  grappleGadget.add(gBody, gNozzle);
+  armL.elbow.add(grappleGadget);
+  const grapplePoint = new THREE.Object3D();
+  grapplePoint.position.set(0, 0.008, 0.14);
+  grappleGadget.add(grapplePoint);
+
   // Destello de disparo instantáneo en boca del arma
   const muzzleFlash = new THREE.Mesh(
     new THREE.OctahedronGeometry(0.16, 0),
@@ -425,6 +441,7 @@ export function createAnimRig(contactShadowTex: THREE.CanvasTexture, initialColo
   return {
     root,
     muzzlePoint,
+    grapplePoint,
     triggerMuzzleFlash(scaleMult = 1.0) {
       flashTimer = scaleMult > 1.2 ? 0.075 : 0.05;
       muzzleFlash.visible = true;

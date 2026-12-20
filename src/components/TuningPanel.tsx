@@ -22,6 +22,7 @@ const STATE_LABEL: Record<PlaygroundHudSnapshot['state'], string> = {
   jump: 'JUMP',
   fall: 'FALL',
   land: 'LAND',
+  mantle: 'MANTLE',
 };
 
 export const TuningPanel: React.FC<TuningPanelProps> = ({

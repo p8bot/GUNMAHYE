@@ -5,10 +5,24 @@
  */
 
 import * as THREE from 'three';
-import { ARENA_HALF_SIZE } from '../../shared/protocol';
-import { resolveCircleWorldCollisions, sampleGroundHeight } from '../world/MapLayout';
+import {
+  ACTIVE_HALF_SIZE,
+  checkLedgeGrab,
+  resolveCircleWorldCollisions,
+  sampleGroundHeight,
+  type LedgeInfo,
+} from '../world/MapLayout';
 
-export type LocomotionIntentState = 'idle' | 'walk' | 'sprint' | 'slide' | 'jump_anticipation' | 'jump' | 'fall' | 'land';
+export type LocomotionIntentState =
+  | 'idle'
+  | 'walk'
+  | 'sprint'
+  | 'slide'
+  | 'jump_anticipation'
+  | 'jump'
+  | 'fall'
+  | 'land'
+  | 'mantle';
 
 export interface MovementTuning {
   sprintSpeed: number;     // m/s
@@ -39,6 +53,10 @@ export interface MovementInput {
   slideHeld: boolean;
   aimYaw: number;      // dirección horizontal donde apunta la cámara
   aimPitch: number;    // ángulo vertical donde apunta la cámara
+  grapplePulling?: boolean;
+  grappleVx?: number;
+  grappleVy?: number;
+  grappleVz?: number;
 }
 
 export interface MovementSnapshot {
@@ -66,6 +84,9 @@ export interface MovementSnapshot {
   justStartedSlide: boolean;
   justJumped: boolean;
   justLanded: boolean;
+  justStartedMantle: boolean;
+  mantleActive: boolean;
+  mantleProgress: number;    // 0..1 progreso de escalado
   landingImpact: number;     // 0..1 proporcional a la velocidad vertical de impacto
   anticipationRatio: number; // 0..1 agache previo al despegar
   strideCycle: number;       // fase acumulada de zancada
@@ -125,19 +146,55 @@ export class MovementController {
   private slideSideSign = 1;
   private slideJumpBoostActive = false;
 
+  // Estado de escalado automático (mantle / climb)
+  private mantleTimer = 0;
+  private mantleDuration = 0.34;
+  private mantleCooldown = 0;
+  private mantleStartX = 0;
+  private mantleStartY = 0;
+  private mantleStartZ = 0;
+  private mantleTargetX = 0;
+  private mantleTargetY = 0;
+  private mantleTargetZ = 0;
+  private mantleWallYaw = Math.PI;
+
   // Fase continua de pisada
   private strideCycle = 0;
 
-  public reset() {
-    this.x = 0;
-    this.z = 24;
-    const g = sampleGroundHeight(this.x, this.z);
-    this.y = g.height;
-    this.groundY = g.height;
+  public get isMantling(): boolean {
+    return this.mantleTimer > 0;
+  }
+
+  public startMantle(ledge: LedgeInfo) {
+    this.mantleTimer = this.mantleDuration;
+    this.mantleCooldown = 0.45;
+    this.mantleStartX = this.x;
+    this.mantleStartY = this.y;
+    this.mantleStartZ = this.z;
+    this.mantleTargetX = ledge.targetX;
+    this.mantleTargetY = ledge.targetY;
+    this.mantleTargetZ = ledge.targetZ;
+    // Mirar hacia la pared que se escala
+    this.mantleWallYaw = Math.atan2(-ledge.normalX, -ledge.normalZ);
+    this.moveYaw = this.mantleWallYaw;
+    this.grounded = false;
+    this.slideTimer = 0;
+    this.anticipationTimer = 0;
     this.vx = 0;
     this.vy = 0;
     this.vz = 0;
-    this.moveYaw = Math.PI;
+  }
+
+  public resetAt(x: number, y: number, z: number, yaw = Math.PI) {
+    this.x = x;
+    this.z = z;
+    const g = sampleGroundHeight(this.x, this.z, y + 0.5);
+    this.y = Math.max(y, g.height);
+    this.groundY = this.y;
+    this.vx = 0;
+    this.vy = 0;
+    this.vz = 0;
+    this.moveYaw = yaw;
     this.grounded = true;
     this.airPeakY = this.y;
     this.coyoteTimer = 0;
@@ -150,13 +207,84 @@ export class MovementController {
     this.slideCooldownTimer = 0;
     this.slideJumpBoostActive = false;
     this.pendingSlideJump = false;
+    this.mantleTimer = 0;
+    this.mantleCooldown = 0;
     this.strideCycle = 0;
+  }
+
+  public reset() {
+    this.resetAt(0, 0, 24, Math.PI);
   }
 
   public step(dt: number, input: MovementInput, tuning: MovementTuning): MovementSnapshot {
     let justStartedSlide = false;
     let justJumped = false;
     let justLanded = false;
+    let justStartedMantle = false;
+
+    this.mantleCooldown = Math.max(0, this.mantleCooldown - dt);
+
+    // 0. Si está escalando un borde (`mantle`), interpolar suavemente arriba y hacia adelante
+    if (this.mantleTimer > 0) {
+      this.mantleTimer = Math.max(0, this.mantleTimer - dt);
+      const t = 1 - this.mantleTimer / this.mantleDuration;
+      // Primero sube con rapidez para despejar la arista, luego avanza sobre el techo
+      const easeY = 1 - Math.pow(1 - Math.min(1, t * 1.25), 2.4);
+      const easeXZ = Math.pow(t, 1.45);
+      this.x = THREE.MathUtils.lerp(this.mantleStartX, this.mantleTargetX, easeXZ);
+      this.z = THREE.MathUtils.lerp(this.mantleStartZ, this.mantleTargetZ, easeXZ);
+      this.y = THREE.MathUtils.lerp(this.mantleStartY, this.mantleTargetY, easeY);
+      this.moveYaw = dampAngle(this.moveYaw, this.mantleWallYaw, 18, dt);
+
+      const finished = this.mantleTimer <= 0;
+      if (finished) {
+        this.x = this.mantleTargetX;
+        this.y = this.mantleTargetY;
+        this.z = this.mantleTargetZ;
+        this.groundY = this.mantleTargetY;
+        this.grounded = true;
+        this.vy = 0;
+        // Pequeño impulso hacia adelante para salir listo para disparar o hacer slide
+        const fwdX = Math.sin(this.mantleWallYaw);
+        const fwdZ = Math.cos(this.mantleWallYaw);
+        this.vx = fwdX * 3.4;
+        this.vz = fwdZ * 3.4;
+      }
+
+      return {
+        x: this.x,
+        y: this.y,
+        z: this.z,
+        vx: this.vx,
+        vy: this.vy,
+        vz: this.vz,
+        speed: finished ? 3.4 : 6.0,
+        horizSpeed: finished ? 3.4 : 2.5,
+        groundY: this.mantleTargetY,
+        grounded: finished,
+        onRamp: false,
+        moveYaw: this.moveYaw,
+        aimYaw: input.aimYaw,
+        aimPitch: input.aimPitch,
+        localMoveX: 0,
+        localMoveZ: 0.4,
+        state: finished ? 'land' : 'mantle',
+        slideActive: false,
+        slideProgress: 0,
+        slideSideSign: this.slideSideSign,
+        slideCooldownRatio: THREE.MathUtils.clamp(this.slideCooldownTimer / Math.max(0.1, tuning.slideCooldown), 0, 1),
+        justStartedSlide: false,
+        justJumped: false,
+        justLanded: false,
+        justStartedMantle: false,
+        mantleActive: !finished,
+        mantleProgress: t,
+        landingImpact: 0.22,
+        anticipationRatio: 0,
+        strideCycle: this.strideCycle,
+        isSlideJumpBoosted: false,
+      };
+    }
 
     // Decaimiento de timers y buffers
     this.slideCooldownTimer = Math.max(0, this.slideCooldownTimer - dt);
@@ -262,8 +390,16 @@ export class MovementController {
       }
     }
 
-    // 3. Resolver velocidad horizontal según estado
-    if (this.slideTimer > 0) {
+    // 3. Resolver velocidad horizontal según estado (o tirón de gancho)
+    const grappling = Boolean(input.grapplePulling);
+    if (grappling) {
+      this.grounded = false;
+      this.slideTimer = 0;
+      this.anticipationTimer = 0;
+      this.vx = THREE.MathUtils.damp(this.vx, input.grappleVx ?? 0, 14, dt);
+      this.vy = THREE.MathUtils.damp(this.vy, input.grappleVy ?? 0, 14, dt);
+      this.vz = THREE.MathUtils.damp(this.vz, input.grappleVz ?? 0, 14, dt);
+    } else if (this.slideTimer > 0) {
       this.slideTimer = Math.max(0, this.slideTimer - dt);
       const progress = 1 - this.slideTimer / Math.max(0.15, tuning.slideDuration);
       // Curva suave: conserva impulso al inicio y frena progresivamente hacia el final
@@ -284,7 +420,7 @@ export class MovementController {
       this.vz = THREE.MathUtils.damp(this.vz, targetVz, accelLambda, dt);
       this.slideJumpBoostActive = false;
     } else {
-      // Control aéreo sutil preservando impulso de slide-jump
+      // Control aéreo sutil preservando impulso de slide-jump o gancho
       const airMax = this.slideJumpBoostActive
         ? Math.max(tuning.sprintSpeed * 1.32, curHorizSpd)
         : input.sprint
@@ -306,37 +442,56 @@ export class MovementController {
     this.z += this.vz * dt;
     this.resolveCollisions();
 
-    // 5. Ground-snap / gravedad / aterrizaje proporcional a velocidad vertical
-    const gSample = sampleGroundHeight(this.x, this.z);
-    this.groundY = gSample.height;
-    this.onRamp = gSample.onRamp;
-    const prevY = this.y;
-
-    if (this.grounded) {
-      // Si bajamos un borde pronunciado sin saltar, entramos en caída libre
-      if (this.groundY < prevY - 0.65) {
-        this.grounded = false;
-        this.airPeakY = prevY;
-      } else {
-        // Ground-snap firme: el personaje nunca flota ni se hunde sobre rampas o suelo plano
-        this.y = this.groundY;
-        this.vy = 0;
+    // 5. Ground-snap / gravedad / aterrizaje proporcional a velocidad vertical (con techos y puentes)
+    if (grappling) {
+      this.y = Math.max(0, this.y + this.vy * dt);
+      const gNow = sampleGroundHeight(this.x, this.z, this.y);
+      this.groundY = gNow.height;
+      this.onRamp = gNow.onRamp;
+      if (this.y < gNow.height) {
+        this.y = gNow.height;
+        if (this.vy < 0) this.vy = 0;
       }
     } else {
-      this.vy -= GRAVITY * dt;
-      this.y += this.vy * dt;
-      if (this.y > this.airPeakY) this.airPeakY = this.y;
-      if (this.y <= this.groundY) {
-        const fallSpeed = Math.abs(this.vy);
-        const fallHeight = Math.max(0, this.airPeakY - this.groundY);
-        const impact = THREE.MathUtils.clamp((fallSpeed * 0.85 + fallHeight * 1.45) / 18.5, 0.14, 1.0);
-        this.y = this.groundY;
-        this.vy = 0;
-        this.grounded = true;
-        this.landTimer = LAND_ANIM_TIME;
-        this.lastLandingImpact = impact;
-        this.slideJumpBoostActive = false;
-        justLanded = true;
+      const gSample = sampleGroundHeight(this.x, this.z, this.y);
+      this.groundY = gSample.height;
+      this.onRamp = gSample.onRamp;
+      const prevY = this.y;
+
+      if (this.grounded) {
+        if (this.groundY < prevY - 0.65) {
+          this.grounded = false;
+          this.airPeakY = prevY;
+        } else {
+          this.y = this.groundY;
+          this.vy = 0;
+        }
+      } else {
+        this.vy -= GRAVITY * dt;
+        this.y += this.vy * dt;
+        if (this.y > this.airPeakY) this.airPeakY = this.y;
+
+        // Detección automática de borde (`ledgeCheck`) mientras salta o cae frente a una arista
+        if (this.mantleCooldown <= 0 && this.vy > -11.5) {
+          const ledge = checkLedgeGrab(this.x, this.y, this.z, wishLen > 0.1 ? wishX : fwdX, wishLen > 0.1 ? wishZ : fwdZ, CAPSULE_RADIUS, 0.72);
+          if (ledge) {
+            this.startMantle(ledge);
+            justStartedMantle = true;
+          }
+        }
+
+        if (!this.isMantling && this.y <= this.groundY) {
+          const fallSpeed = Math.abs(this.vy);
+          const fallHeight = Math.max(0, this.airPeakY - this.groundY);
+          const impact = THREE.MathUtils.clamp((fallSpeed * 0.85 + fallHeight * 1.45) / 18.5, 0.14, 1.0);
+          this.y = this.groundY;
+          this.vy = 0;
+          this.grounded = true;
+          this.landTimer = LAND_ANIM_TIME;
+          this.lastLandingImpact = impact;
+          this.slideJumpBoostActive = false;
+          justLanded = true;
+        }
       }
     }
 
@@ -367,7 +522,9 @@ export class MovementController {
 
     // Determinar estado de locomoción
     let state: LocomotionIntentState = 'idle';
-    if (this.anticipationTimer > 0) {
+    if (this.mantleTimer > 0) {
+      state = 'mantle';
+    } else if (this.anticipationTimer > 0) {
       state = 'jump_anticipation';
     } else if (!this.grounded) {
       state = this.vy > 0.4 ? 'jump' : 'fall';
@@ -408,6 +565,9 @@ export class MovementController {
       justStartedSlide,
       justJumped,
       justLanded,
+      justStartedMantle,
+      mantleActive: this.mantleTimer > 0,
+      mantleProgress: this.mantleTimer > 0 ? 1 - this.mantleTimer / this.mantleDuration : 0,
       landingImpact: this.lastLandingImpact,
       anticipationRatio: this.anticipationTimer > 0 ? 1 - this.anticipationTimer / ANTICIPATION_TIME : 0,
       strideCycle: this.strideCycle,
@@ -422,7 +582,7 @@ export class MovementController {
     this.vx = res.vx;
     this.vz = res.vz;
 
-    const lim = ARENA_HALF_SIZE - CAPSULE_RADIUS - 1.5;
+    const lim = ACTIVE_HALF_SIZE - CAPSULE_RADIUS - 1.5;
     if (this.x > lim) {
       this.x = lim;
       if (this.vx > 0) this.vx = 0;

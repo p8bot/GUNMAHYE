@@ -344,6 +344,50 @@ export class SoundEngine {
     osc.stop(now + 0.22);
   }
 
+  playGrappleFire() {
+    if (this.muted || !this.ctx || !this.out) return;
+    const now = this.ctx.currentTime;
+    // Disparo neumático del gancho + silbido agudo del cable
+    this.playFilteredNoise('bandpass', 2400, 1.8, 0.18, 0.26, 720);
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(520, now);
+    o.frequency.exponentialRampToValueAtTime(1480, now + 0.08);
+    o.frequency.exponentialRampToValueAtTime(640, now + 0.16);
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    o.connect(g);
+    g.connect(this.out);
+    o.start(now);
+    o.stop(now + 0.2);
+    // Clang metálico de anclaje breve
+    const clang = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    clang.type = 'triangle';
+    clang.frequency.setValueAtTime(1850, now + 0.09);
+    clang.frequency.exponentialRampToValueAtTime(890, now + 0.17);
+    cg.gain.setValueAtTime(0.001, now);
+    cg.gain.setValueAtTime(0.14, now + 0.09);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    clang.connect(cg);
+    cg.connect(this.out);
+    clang.start(now + 0.09);
+    clang.stop(now + 0.24);
+  }
+
+  playGrappleRelease() {
+    if (this.muted || !this.ctx || !this.out) return;
+    this.playFilteredNoise('highpass', 1400, 0.8, 0.12, 0.12, 520);
+  }
+
+  playMantle() {
+    if (this.muted || !this.ctx || !this.out) return;
+    // Apoyo de manos en el borde + impulso de tela
+    this.playFilteredNoise('lowpass', 680, 0.9, 0.16, 0.2, 220);
+    this.playFilteredNoise('bandpass', 1200, 1.0, 0.22, 0.1, 480);
+  }
+
   private playFilteredNoise(
     type: BiquadFilterType,
     startFreq: number,

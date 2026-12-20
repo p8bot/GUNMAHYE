@@ -34,6 +34,7 @@ export interface AnimOverlayInput {
   recoilImpulse: number; // 0..1 decaimiento suave
   hitImpulse: number;    // 0..1 decaimiento suave
   hitFlash: number;      // 0..1
+  grappleActive?: boolean;
 }
 
 export class AnimStateMachine {
@@ -49,6 +50,7 @@ export class AnimStateMachine {
     jump: 0,
     fall: 0,
     land: 0,
+    mantle: 0,
   };
 
   // Pose actual suavizada (salida persistente)
@@ -102,6 +104,7 @@ export class AnimStateMachine {
       jump: 14,
       fall: 10,
       land: 20,
+      mantle: 22,
     };
     const keys = Object.keys(this.weights) as LocomotionIntentState[];
     let sum = 0;
@@ -134,6 +137,9 @@ export class AnimStateMachine {
     const wJump = this.weights.jump;
     const wFall = this.weights.fall;
     const wLand = this.weights.land;
+    const wMantle = this.weights.mantle;
+    const mantleT = move.mantleProgress;
+    const mantleDrive = Math.sin(mantleT * Math.PI);
 
     // Intensidad de zancada según walk vs sprint
     const strideAmp = wWalk * 0.56 + wSprint * 0.94;
@@ -149,16 +155,17 @@ export class AnimStateMachine {
       wAnt * 0.58 +
       wJump * 0.8 +
       wFall * 0.78 +
-      wLand * (0.74 - landCompression);
+      wLand * (0.74 - landCompression) +
+      wMantle * (0.64 + mantleDrive * 0.14);
 
     const targetPelvisShiftX = wIdle * weightShift + wWalk * (sinS * 0.02) + wSprint * (sinS * 0.032);
     const targetPelvisTiltZ =
       wIdle * (weightShift * 0.7) +
       wSlide * (move.slideSideSign * 0.14) +
       (wWalk + wSprint) * (-strafeAngle * 0.35);
-    const targetPelvisRollX = wSlide * -0.18 + wAnt * 0.1 + wLand * (landCompression * 0.5);
+    const targetPelvisRollX = wSlide * -0.18 + wAnt * 0.1 + wLand * (landCompression * 0.5) + wMantle * 0.22;
 
-    // Inclinación del torso hacia adelante según velocidad, hacia atrás en slide
+    // Inclinación del torso hacia adelante según velocidad, hacia atrás en slide, inclinada en mantle
     const targetSpineX =
       wIdle * (0.04 + breath * 0.015) +
       wWalk * 0.14 +
@@ -167,7 +174,8 @@ export class AnimStateMachine {
       wAnt * 0.24 +
       wJump * 0.14 +
       wFall * -0.05 +
-      wLand * (0.28 * move.landingImpact + 0.12);
+      wLand * (0.28 * move.landingImpact + 0.12) +
+      wMantle * (0.58 - mantleT * 0.25);
 
     const targetSpineZ =
       (wWalk + wSprint) * (-move.localMoveX * 0.11) +
@@ -181,7 +189,8 @@ export class AnimStateMachine {
       wAnt * -0.48 +
       wJump * -0.62 +
       wFall * -0.28 +
-      wLand * (-0.52 * move.landingImpact - 0.18);
+      wLand * (-0.52 * move.landingImpact - 0.18) +
+      wMantle * (-1.15 + mantleT * 0.65);
 
     const rHipX =
       wIdle * -0.02 +
@@ -190,7 +199,8 @@ export class AnimStateMachine {
       wAnt * -0.48 +
       wJump * -0.26 +
       wFall * -0.42 +
-      wLand * (-0.52 * move.landingImpact - 0.18);
+      wLand * (-0.52 * move.landingImpact - 0.18) +
+      wMantle * (-0.42 - mantleT * 0.25);
 
     const lHipZ = wIdle * 0.04 + (wWalk + wSprint) * (strafeAngle * 0.55) + wSlide * 0.14;
     const rHipZ = wIdle * -0.04 + (wWalk + wSprint) * (strafeAngle * 0.55) + wSlide * -0.08;
@@ -202,7 +212,8 @@ export class AnimStateMachine {
       wAnt * 0.92 +
       wJump * 1.12 +
       wFall * 0.56 +
-      wLand * (1.02 * move.landingImpact + 0.34);
+      wLand * (1.02 * move.landingImpact + 0.34) +
+      wMantle * (1.42 - mantleT * 0.75);
 
     const rKneeX =
       wIdle * 0.08 +
@@ -211,7 +222,8 @@ export class AnimStateMachine {
       wAnt * 0.92 +
       wJump * 0.68 +
       wFall * 0.76 +
-      wLand * (1.02 * move.landingImpact + 0.34);
+      wLand * (1.02 * move.landingImpact + 0.34) +
+      wMantle * (0.95 - mantleT * 0.45);
 
     const lAnkleX =
       wIdle * -0.05 +
@@ -229,24 +241,38 @@ export class AnimStateMachine {
       wFall * 0.2 +
       wLand * (-0.28 * move.landingImpact);
 
-    // ---- Brazos y hombros (balanceo opuesto en carrera + postura táctica / ADS + recoil) ----
+    // ---- Brazos y hombros (balanceo opuesto + postura táctica / ADS + recoil + gancho + mantle) ----
     const armSwing = (wWalk * 0.22 + wSprint * 0.42) * sinS;
     const adsLift = overlay.adsBlend;
+    const grappleLift = overlay.grappleActive ? 1 : 0;
 
-    // Brazo izquierdo: balanceo libre al correr/slide, sube a sostener el arma en ADS
-    const lShX =
+    // Brazo izquierdo: apunta adelante durante gancho, apoya borde durante mantle, sostiene arma en ADS
+    let lShX =
       THREE.MathUtils.lerp(
         wIdle * -0.18 + (wWalk + wSprint) * (-armSwing - 0.18) + wSlide * -0.58 + wJump * -0.82 + wFall * -0.45,
         -1.26,
         adsLift * 0.85
       ) -
       overlay.recoilImpulse * 0.18;
-    const lShY = THREE.MathUtils.lerp(0.18 + wSlide * 0.28, 0.56, adsLift);
-    const lShZ = THREE.MathUtils.lerp(0.16 + wJump * 0.36 + wSlide * 0.32, 0.12, adsLift);
-    const lElbX = THREE.MathUtils.lerp(-0.42 + wSlide * -0.25, -0.78, adsLift) - overlay.recoilImpulse * 0.16;
+    let lShY = THREE.MathUtils.lerp(0.18 + wSlide * 0.28, 0.56, adsLift);
+    let lShZ = THREE.MathUtils.lerp(0.16 + wJump * 0.36 + wSlide * 0.32, 0.12, adsLift);
+    let lElbX = THREE.MathUtils.lerp(-0.42 + wSlide * -0.25, -0.78, adsLift) - overlay.recoilImpulse * 0.16;
 
-    // Brazo derecho: siempre listo con el arma, se eleva en ADS y retrocede en recoil sin cortar piernas
-    const rShX =
+    if (grappleLift > 0) {
+      lShX = THREE.MathUtils.lerp(lShX, -1.65 - move.aimPitch * 0.6, 0.92);
+      lShY = THREE.MathUtils.lerp(lShY, 0.08, 0.9);
+      lShZ = THREE.MathUtils.lerp(lShZ, 0.05, 0.9);
+      lElbX = THREE.MathUtils.lerp(lElbX, -0.14, 0.9);
+    }
+    if (wMantle > 0.02) {
+      lShX = THREE.MathUtils.lerp(lShX, -1.95 + mantleT * 1.15, wMantle);
+      lShY = THREE.MathUtils.lerp(lShY, 0.12, wMantle);
+      lShZ = THREE.MathUtils.lerp(lShZ, 0.22, wMantle);
+      lElbX = THREE.MathUtils.lerp(lElbX, -0.42 - mantleDrive * 0.55, wMantle);
+    }
+
+    // Brazo derecho: apoya el borde durante mantle; fuera de él siempre mantiene el arma lista
+    let rShX =
       THREE.MathUtils.lerp(
         wIdle * -0.88 + (wWalk + wSprint) * (-0.98 + armSwing * 0.26) + wSlide * -0.92 + wJump * -1.04,
         -1.36,
@@ -256,7 +282,11 @@ export class AnimStateMachine {
       overlay.recoilImpulse * 0.26;
     const rShY = THREE.MathUtils.lerp(-0.08, -0.02, adsLift);
     const rShZ = THREE.MathUtils.lerp(-0.1, -0.04, adsLift);
-    const rElbX = THREE.MathUtils.lerp(-0.46, -0.24, adsLift) - overlay.recoilImpulse * 0.22;
+    let rElbX = THREE.MathUtils.lerp(-0.46, -0.24, adsLift) - overlay.recoilImpulse * 0.22;
+    if (wMantle > 0.02) {
+      rShX = THREE.MathUtils.lerp(rShX, -1.85 + mantleT * 1.05, wMantle);
+      rElbX = THREE.MathUtils.lerp(rElbX, -0.48 - mantleDrive * 0.45, wMantle);
+    }
 
     // Capa aditiva de impacto (`hit`): breve latigazo del torso/cabeza sin frenar piernas
     const hitTiltX = -overlay.hitImpulse * 0.34;

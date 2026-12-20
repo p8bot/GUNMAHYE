@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Plus, RefreshCw, Users, X, LogIn, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Plus, RefreshCw, Users, X, LogIn, Copy, Check, ChevronDown, ChevronUp, Map as MapIcon } from 'lucide-react';
 import type { GameModeId, RoomSummary } from '../shared/protocol';
+import { MAP_CATALOG, MAP_ORDER, type MapId } from '../game/world/mapDefs';
 
 interface RoomLobbyModalProps {
   rooms: RoomSummary[];
@@ -14,6 +15,8 @@ interface RoomLobbyModalProps {
   onCreate: (name: string, mode: GameModeId, maxPlayers: number) => void;
   onJoin: (code: string) => void;
   onClose: () => void;
+  mapId: MapId;
+  onSelectMap: (id: MapId) => void;
 }
 
 const MODE_LABELS: Record<GameModeId, string> = {
@@ -34,6 +37,8 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
   onCreate,
   onJoin,
   onClose,
+  mapId,
+  onSelectMap,
 }) => {
   const [roomName, setRoomName] = useState('Sala Ninja');
   const [mode, setMode] = useState<GameModeId>('deathmatch');
@@ -179,6 +184,39 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="flex items-center gap-1.5 font-semibold text-slate-300">
+                  <MapIcon className="h-3.5 w-3.5 text-cyan-300" />
+                  Mapa de la sala
+                </span>
+                <span className="text-[10px] font-semibold text-cyan-200">
+                  {MAP_CATALOG[mapId].name} · {MAP_CATALOG[mapId].styleTag}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {MAP_ORDER.map((id) => {
+                  const info = MAP_CATALOG[id];
+                  const active = mapId === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onSelectMap(id)}
+                      className={`flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left transition active:scale-[0.98] ${
+                        active
+                          ? 'border-cyan-300/80 bg-cyan-500/25 text-white'
+                          : 'border-white/10 bg-[#0e1728] text-slate-300 hover:bg-white/5'
+                      }`}
+                    >
+                      <span className="text-[11px] font-bold leading-tight">{info.shortLabel}</span>
+                      <span className="text-[9px] uppercase tracking-wide text-slate-400">{info.styleTag}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2.5">
