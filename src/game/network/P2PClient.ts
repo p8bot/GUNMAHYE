@@ -35,8 +35,13 @@ function makeId(prefix = 'p'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+const DISCONNECT_GRACE_MS = 5000;
+const SPAWN_PROTECT_MS = 1800;
+
 interface HostPeerPlayer extends PlayerNetState {
   conn?: DataConnection;
+  spawnProtectedUntil?: number;
+  disconnectTimer?: number | null;
 }
 
 type MessageHandler = (msg: ServerMessage) => void;
@@ -111,12 +116,19 @@ export class P2PClient {
       boostActive: false,
       onFoot: true,
       stance: 'stand',
+      spawnProtected: true,
+      spawnProtectedUntil: Date.now() + SPAWN_PROTECT_MS,
+      disconnectTimer: null,
       vehicle: { ...vehicle },
     };
   }
 
   private serializePlayers(): PlayerNetState[] {
-    return Array.from(this.players.values()).map(({ conn: _c, ...rest }) => rest);
+    const now = Date.now();
+    return Array.from(this.players.values()).map(({ conn: _c, disconnectTimer: _dt, spawnProtectedUntil, ...rest }) => ({
+      ...rest,
+      spawnProtected: now < (spawnProtectedUntil ?? 0),
+    }));
   }
 
   createRoom(name: string, mode: GameModeId, maxPlayers: number, playerName: string, vehicle: VehicleConfig) {
@@ -164,13 +176,20 @@ export class P2PClient {
       conn.on('close', () => {
         const pid = this.findPlayerIdByConn(conn);
         if (pid) {
-          this.guestConns.delete(pid);
-          this.players.delete(pid);
-          if (this.room) this.room.playerCount = this.players.size;
-          const leftMsg: ServerMessage = { type: 'player_left', playerId: pid };
-          this.onMessage(leftMsg);
-          this.broadcast(leftMsg);
-          this.broadcastSnapshot();
+          const p = this.players.get(pid);
+          if (p) {
+            p.disconnecting = true;
+            if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
+            this.emitAll({ type: 'player_disconnecting', playerId: pid, graceSeconds: 5 });
+            p.disconnectTimer = window.setTimeout(() => {
+              this.guestConns.delete(pid);
+              this.players.delete(pid);
+              if (this.room) this.room.playerCount = this.players.size;
+              const leftMsg: ServerMessage = { type: 'player_left', playerId: pid, reason: 'timeout' };
+              this.emitAll(leftMsg);
+              this.broadcastSnapshot();
+            }, DISCONNECT_GRACE_MS);
+          }
         }
       });
     });
@@ -342,6 +361,112 @@ export class P2PClient {
       p.alive = true;
       p.hp = p.maxHp;
       p.respawnTimer = 0;
+      p.spawnProtectedUntil = Date.now() + SPAWN_PROTECT_MS;
+    } else if (msg.type === 'pvp_hit' && p.alive) {
+      const target = this.players.get(msg.targetId);
+      if (!target || !target.alive || target.id === senderId) return;
+      if (Date.now() < (target.spawnProtectedUntil ?? 0)) return;
+      const maxDmg = msg.weaponId === 'shotgun' ? 165 : msg.weaponId === 'rifle' ? 48 : 30;
+      const dmg = Math.max(1, Math.min(maxDmg, Number(msg.damage) || 0));
+      target.hp = Math.max(0, target.hp - dmg);
+      const killed = target.hp <= 0;
+      const cause = msg.weaponId === 'shotgun' ? 'ESCOPETA' : msg.weaponId === 'smg' ? 'SMG' : 'RIFLE';
+      if (killed) {
+        target.alive = false;
+        target.deaths += 1;
+        target.respawnTimer = 2.5;
+        p.kills += 1;
+        p.score += 100;
+        const entry: KillFeedEntry = {
+          id: makeId('kf'),
+          killerName: p.name,
+          victimName: target.name,
+          cause,
+          ts: Date.now(),
+        };
+        this.killFeed = [entry, ...this.killFeed].slice(0, 6);
+        this.emitAll({ type: 'kill_feed', entry });
+        this.emitAll({
+          type: 'explosion',
+          x: target.x,
+          y: target.y + 1,
+          z: target.z,
+          radius: 5.5,
+          cause: 'KO',
+          ownerId: p.id,
+        });
+        window.setTimeout(() => {
+          if (this.players.has(target.id)) {
+            target.alive = true;
+            target.hp = target.maxHp;
+            target.respawnTimer = 0;
+            target.spawnProtectedUntil = Date.now() + SPAWN_PROTECT_MS;
+            this.broadcastSnapshot();
+          }
+        }, 2500);
+      }
+      this.emitAll({
+        type: 'damage_event',
+        targetId: target.id,
+        attackerId: p.id,
+        amount: Math.round(dmg),
+        isDrone: false,
+        killed,
+        headshot: Boolean(msg.headshot),
+        ix: Number(msg.ix) || 0,
+        iy: Number(msg.iy) || 0,
+        iz: Number(msg.iz) || 0,
+        fromX: Number(msg.fromX) || p.x,
+        fromY: Number(msg.fromY) || p.y + 1.3,
+        fromZ: Number(msg.fromZ) || p.z,
+      });
+    } else if (msg.type === 'asset_announce') {
+      if (msg.assetKind === 'skin') {
+        p.skinId = msg.assetId;
+        p.skinName = msg.name;
+      }
+      this.emitAllExcept(senderId, {
+        type: 'asset_announce',
+        assetKind: msg.assetKind,
+        assetId: msg.assetId,
+        ownerId: senderId,
+        ownerName: p.name,
+        name: msg.name,
+        totalBytes: msg.totalBytes,
+        totalChunks: msg.totalChunks,
+      });
+    } else if (msg.type === 'asset_request') {
+      const payload: ServerMessage = {
+        type: 'asset_request',
+        assetKind: msg.assetKind,
+        assetId: msg.assetId,
+        requesterId: senderId,
+        missingChunks: msg.missingChunks,
+      };
+      if (msg.ownerId === this.playerId) {
+        this.onMessage(payload);
+      } else if (msg.ownerId && this.guestConns.get(msg.ownerId)?.open) {
+        this.guestConns.get(msg.ownerId)!.send(payload);
+      } else {
+        this.emitAllExcept(senderId, payload);
+      }
+    } else if (msg.type === 'asset_chunk') {
+      const payload: ServerMessage = {
+        type: 'asset_chunk',
+        assetKind: msg.assetKind,
+        assetId: msg.assetId,
+        ownerId: senderId,
+        chunkIndex: msg.chunkIndex,
+        totalChunks: msg.totalChunks,
+        data: msg.data,
+      };
+      if (msg.targetId === this.playerId) {
+        this.onMessage(payload);
+      } else if (msg.targetId && this.guestConns.get(msg.targetId)?.open) {
+        this.guestConns.get(msg.targetId)!.send(payload);
+      } else {
+        this.emitAllExcept(senderId, payload);
+      }
     } else if (msg.type === 'fire' && p.alive) {
       // Hit-check rápido P2P contra otros jugadores en la sala
       const len = Math.hypot(msg.dx, msg.dy, msg.dz) || 1;
@@ -415,6 +540,13 @@ export class P2PClient {
   private emitAll(msg: ServerMessage) {
     this.onMessage(msg);
     this.broadcast(msg);
+  }
+
+  private emitAllExcept(excludeId: string, msg: ServerMessage) {
+    if (excludeId !== this.playerId) this.onMessage(msg);
+    for (const [id, conn] of this.guestConns.entries()) {
+      if (id !== excludeId && conn.open) conn.send(msg);
+    }
   }
 
   private broadcast(msg: ServerMessage) {

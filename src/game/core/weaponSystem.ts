@@ -10,7 +10,7 @@
  */
 
 import * as THREE from 'three';
-import { RAMPS, WORLD_COLLIDERS, type WorldOBBCollider } from '../world/MapLayout';
+import { GLB_COLLISION_MESHES, RAMPS, WORLD_COLLIDERS, type WorldOBBCollider } from '../world/MapLayout';
 
 export type PlayerWeaponId = 'rifle' | 'shotgun' | 'smg';
 
@@ -152,6 +152,9 @@ const _tmpRight = new THREE.Vector3();
 const _tmpUp = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _pelletDir = new THREE.Vector3();
+const _glbRay = new THREE.Raycaster();
+const _glbNormMat = new THREE.Matrix3();
+const _glbWorldNorm = new THREE.Vector3();
 
 /**
  * Intersección analítica rayo vs OBB rotado solo en eje Y (edificios, muros, barreras y cajas).
@@ -519,6 +522,34 @@ export function raycastUnified(
       nz = rh.nz;
       botId = null;
       colliderId = rh.id;
+    }
+
+    // 2.5 Mallas reales de mapa `.glb` importado (balas y gancho se detienen/anclan en cada triángulo)
+    if (GLB_COLLISION_MESHES.length > 0) {
+      _glbRay.set(origin, dir);
+      _glbRay.near = 0.05;
+      _glbRay.far = bestT;
+      const glbHits = _glbRay.intersectObjects(GLB_COLLISION_MESHES, false);
+      if (glbHits.length > 0) {
+        const gh = glbHits[0];
+        if (gh.distance < bestT) {
+          bestT = gh.distance;
+          kind = 'world';
+          if (gh.face) {
+            _glbNormMat.getNormalMatrix(gh.object.matrixWorld);
+            _glbWorldNorm.copy(gh.face.normal).applyMatrix3(_glbNormMat).normalize();
+            nx = _glbWorldNorm.x;
+            ny = _glbWorldNorm.y;
+            nz = _glbWorldNorm.z;
+          } else {
+            nx = -dx;
+            ny = -dy;
+            nz = -dz;
+          }
+          botId = null;
+          colliderId = gh.object.name || 'glb_mesh';
+        }
+      }
     }
 
     // 3. Suelo plano (y = 0)

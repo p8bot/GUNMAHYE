@@ -9,6 +9,7 @@
  * y `movementController`.
  */
 
+import * as THREE from 'three';
 import {
   MAP_CATALOG,
   type BarrierDef,
@@ -98,6 +99,58 @@ export const BARRIERS: BarrierDef[] = [];
 export const COVER_CRATES: CoverCrateDef[] = [];
 export const BUILDING_COLLIDERS: AABBCollider[] = [];
 export const WORLD_COLLIDERS: WorldOBBCollider[] = [];
+
+// Soporte para mapas `.glb` importados (raycast real contra triángulos + obstáculos OBB)
+export const GLB_COLLISION_MESHES: THREE.Mesh[] = [];
+export let GLB_FLOOR_MIN_Y = -12;
+export const GLB_SPAWN_POINTS: Array<{ x: number; y: number; z: number }> = [];
+
+const _groundRay = new THREE.Raycaster();
+const _groundOrigin = new THREE.Vector3();
+const _groundDown = new THREE.Vector3(0, -1, 0);
+const _groundNormMat = new THREE.Matrix3();
+const _groundWorldNorm = new THREE.Vector3();
+
+export function setGlbMapCollisionData(
+  meshes: THREE.Mesh[],
+  obstacles: WorldOBBCollider[],
+  halfSize: number,
+  floorMinY: number,
+  spawns: Array<{ x: number; y: number; z: number }>
+): void {
+  ACTIVE_HALF_SIZE = halfSize;
+  GLB_FLOOR_MIN_Y = floorMinY;
+  GLB_COLLISION_MESHES.splice(0, GLB_COLLISION_MESHES.length, ...meshes);
+  GLB_SPAWN_POINTS.splice(0, GLB_SPAWN_POINTS.length, ...spawns);
+
+  BUILDINGS.splice(0, BUILDINGS.length);
+  PLATFORMS.splice(0, PLATFORMS.length);
+  RAMPS.splice(0, RAMPS.length);
+  BOOST_PADS.splice(0, BOOST_PADS.length);
+  BARRIERS.splice(0, BARRIERS.length);
+  COVER_CRATES.splice(0, COVER_CRATES.length);
+  BUILDING_COLLIDERS.splice(0, BUILDING_COLLIDERS.length);
+
+  // Muros perimetrales de contención para el mapa GLB + obstáculos extraídos
+  const hs = halfSize;
+  const wh = 24;
+  WORLD_COLLIDERS.splice(
+    0,
+    WORLD_COLLIDERS.length,
+    ...obstacles,
+    makeOBB('glb-wall-n', 0, -hs, -4, wh, hs * 2 + 2.6, 2.2, 0, 'wall', false),
+    makeOBB('glb-wall-s', 0, hs, -4, wh, hs * 2 + 2.6, 2.2, 0, 'wall', false),
+    makeOBB('glb-wall-w', -hs, 0, -4, wh, 2.2, hs * 2 + 2.6, 0, 'wall', false),
+    makeOBB('glb-wall-e', hs, 0, -4, wh, 2.2, hs * 2 + 2.6, 0, 'wall', false)
+  );
+}
+
+export function clearGlbMapCollisionData(): void {
+  GLB_COLLISION_MESHES.splice(0, GLB_COLLISION_MESHES.length);
+  GLB_SPAWN_POINTS.splice(0, GLB_SPAWN_POINTS.length);
+  GLB_FLOOR_MIN_Y = -12;
+  loadActiveMap(ACTIVE_MAP_ID);
+}
 
 export function loadActiveMap(mapId: MapId): MapDefinition {
   const def = MAP_CATALOG[mapId] ?? MAP_CATALOG.rooftops;
@@ -311,6 +364,29 @@ export function sampleGroundHeight(
         pitch = 0;
         onRamp = false;
       }
+    }
+  }
+
+  // 3. Mallas reales de mapa `.glb` importado (suelos, rampas y plataformas)
+  if (GLB_COLLISION_MESHES.length > 0) {
+    _groundOrigin.set(x, actorY + 1.65, z);
+    _groundRay.set(_groundOrigin, _groundDown);
+    _groundRay.near = 0;
+    _groundRay.far = 42;
+    const hits = _groundRay.intersectObjects(GLB_COLLISION_MESHES, false);
+    for (const h of hits) {
+      if (h.point.y > actorY + 1.05) continue;
+      if (h.face) {
+        _groundNormMat.getNormalMatrix(h.object.matrixWorld);
+        _groundWorldNorm.copy(h.face.normal).applyMatrix3(_groundNormMat).normalize();
+        if (_groundWorldNorm.y < 0.48) continue; // ignorar paredes verticales
+      }
+      if (h.point.y > maxH || maxH === 0) {
+        maxH = h.point.y;
+        pitch = h.face ? Math.acos(Math.max(-1, Math.min(1, _groundWorldNorm.y))) : 0;
+        onRamp = pitch > 0.12;
+      }
+      break;
     }
   }
 

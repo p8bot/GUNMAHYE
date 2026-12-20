@@ -17,7 +17,15 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEngine } from '../audio/SoundEngine';
 import { ParticlePool } from '../effects/ParticlePool';
 import { createProceduralTextures, type ProceduralTexturePack } from '../textures/ProceduralTextures';
-import { ACTIVE_MAP, loadActiveMap, type MapId } from '../world/MapLayout';
+import {
+  ACTIVE_MAP,
+  clearGlbMapCollisionData,
+  GLB_FLOOR_MIN_Y,
+  loadActiveMap,
+  setGlbMapCollisionData,
+  type MapId,
+} from '../world/MapLayout';
+import type { LoadedGlbMap } from '../world/glbMapLoader';
 import { buildWorld, type WorldRefs } from '../world/WorldBuilder';
 import type { PlayerNetState } from '../../shared/protocol';
 import { createAnimRig, type AnimRig, type AnimRigColors } from './animRig';
@@ -39,6 +47,7 @@ import {
   PLAYER_WEAPONS,
   raycastUnified,
   WEAPON_ORDER,
+  type BotHitboxTarget,
   type PlayerWeaponId,
 } from './weaponSystem';
 
@@ -72,6 +81,126 @@ export interface PlaygroundHudSnapshot {
   grappleCooldownRatio: number;
   grappleCooldownLeft: number;
   grappleIsLedge: boolean;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  respawnTimer: number;
+  spawnProtected: boolean;
+  damageDirAngle: number;
+  damageDirFlash: number;
+  customMapName: string | null;
+}
+
+export interface PvpHitEvent {
+  targetId: string;
+  damage: number;
+  headshot: boolean;
+  weaponId: PlayerWeaponId;
+  ix: number;
+  iy: number;
+  iz: number;
+  fromX: number;
+  fromY: number;
+  fromZ: number;
+}
+
+interface OverheadBar {
+  sprite: THREE.Sprite;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  tex: THREE.CanvasTexture;
+  lastKey: string;
+  dispose: () => void;
+}
+
+function createOverheadBar(): OverheadBar {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 68;
+  const ctx = canvas.getContext('2d')!;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.85, 0.49, 1);
+  sprite.position.set(0, 2.38, 0);
+  sprite.renderOrder = 20;
+
+  return {
+    sprite,
+    canvas,
+    ctx,
+    tex,
+    lastKey: '',
+    dispose() {
+      tex.dispose();
+      mat.dispose();
+    },
+  };
+}
+
+function drawOverheadBar(
+  bar: OverheadBar,
+  name: string,
+  hp: number,
+  maxHp: number,
+  spawnProtected: boolean,
+  disconnecting: boolean
+) {
+  const ratio = Math.max(0, Math.min(1, maxHp > 0 ? hp / maxHp : 0));
+  const hpInt = Math.round(hp);
+  const key = `${name}|${hpInt}|${maxHp}|${spawnProtected ? 1 : 0}|${disconnecting ? 1 : 0}`;
+  if (bar.lastKey === key) return;
+  bar.lastKey = key;
+
+  const { ctx, canvas, tex } = bar;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Fondo semitransparente discreto para legibilidad
+  ctx.fillStyle = disconnecting ? 'rgba(30, 41, 59, 0.85)' : 'rgba(8, 14, 24, 0.72)';
+  ctx.beginPath();
+  ctx.roundRect(14, 6, 228, 54, 12);
+  ctx.fill();
+
+  // Nombre + estado
+  ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const label = disconnecting
+    ? `${name} · ...`
+    : spawnProtected
+      ? `⛨ ${name}`
+      : name;
+  ctx.fillStyle = disconnecting ? '#94a3b8' : spawnProtected ? '#7dd3fc' : '#f8fafc';
+  ctx.fillText(label.slice(0, 18), 128, 24);
+
+  // Pista de vida
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.beginPath();
+  ctx.roundRect(26, 40, 204, 12, 6);
+  ctx.fill();
+
+  // Color dinámico según vida restante
+  const fillCol = disconnecting
+    ? '#64748b'
+    : ratio > 0.55
+      ? '#22c55e'
+      : ratio > 0.28
+        ? '#f59e0b'
+        : '#ef4444';
+  if (ratio > 0) {
+    ctx.fillStyle = fillCol;
+    ctx.beginPath();
+    ctx.roundRect(26, 40, Math.max(8, 204 * ratio), 12, 6);
+    ctx.fill();
+  }
+
+  tex.needsUpdate = true;
 }
 
 export interface PlaygroundTouchInput {
@@ -98,6 +227,9 @@ const _camPullDir = new THREE.Vector3();
 const _muzzlePos = new THREE.Vector3();
 const _grappleHandPos = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+const _spatialVec = new THREE.Vector3();
+const _worldUpAxis = new THREE.Vector3(0, 1, 0);
 
 function detectSoftwareGl(): boolean {
   try {
@@ -145,11 +277,22 @@ export class PlaygroundEngine {
   private menuOrbitAngle = 0.42;
   private menuFocusCharacter = false;
   private customGltf: LoadedChibiGltf | null = null;
+  private customGlbMap: LoadedGlbMap | null = null;
+  private pendingRemoteSkins = new Map<string, LoadedChibiGltf>();
+  private onPvpHit: ((ev: PvpHitEvent) => void) | null = null;
   private remoteRigs = new Map<
     string,
     {
       rig: AnimRig;
       animSM: AnimStateMachine;
+      bar: OverheadBar;
+      customSkin: LoadedChibiGltf | null;
+      name: string;
+      hp: number;
+      maxHp: number;
+      alive: boolean;
+      spawnProtected: boolean;
+      disconnecting: boolean;
       targetX: number;
       targetY: number;
       targetZ: number;
@@ -172,6 +315,17 @@ export class PlaygroundEngine {
       stride: number;
     }
   >();
+
+  // Estado propio de combate PvP (vida, respawn y protección breve)
+  private selfHp = 100;
+  private selfMaxHp = 100;
+  private selfAlive = true;
+  private selfRespawnTimer = 0;
+  private spawnProtectTimer = 0;
+  private damageDirAngle = 0;
+  private damageDirFlash = 0;
+  private lastServerHp = 100;
+  private lastServerAlive = true;
 
   // Sistema de armas
   private weaponId: PlayerWeaponId = 'rifle';
@@ -415,7 +569,13 @@ export class PlaygroundEngine {
     this.hitmarkerKind = 'none';
     this.lastMoveState = 'idle';
 
-    // 3. Cargar nuevos colisionadores unificados (worldColliders) y tema visual
+    // 3. Cargar nuevos colisionadores unificados (worldColliders) y tema visual (salir de mapa GLB si existía)
+    if (this.customGlbMap) {
+      this.scene.remove(this.customGlbMap.root);
+      this.customGlbMap.dispose();
+      this.customGlbMap = null;
+    }
+    clearGlbMapCollisionData();
     const def = loadActiveMap(mapId);
     this.applyMapTheme(def);
 
@@ -423,6 +583,7 @@ export class PlaygroundEngine {
     this.scene.remove(this.world.root);
     this.world.dispose();
     this.world = buildWorld(this.textures, def);
+    this.world.root.visible = true;
     this.scene.add(this.world.root);
     this.world.root.updateMatrixWorld(true);
     this.impactDecals.clear();
@@ -468,6 +629,182 @@ export class PlaygroundEngine {
   public setGrappleConfig(partial: Partial<GrappleConfig>) {
     this.grapple.setConfig(partial);
     this.emitHud();
+  }
+
+  public setOnPvpHit(cb: ((ev: PvpHitEvent) => void) | null) {
+    this.onPvpHit = cb;
+  }
+
+  public setCustomGlbMap(map: LoadedGlbMap | null) {
+    this.grapple.cancel();
+    this.grapple.resetCooldown();
+    this.impactDecals.clear();
+    for (const t of this.tracers) {
+      this.scene.remove(t.mesh);
+      t.mat.dispose();
+    }
+    this.tracers = [];
+
+    if (this.customGlbMap && this.customGlbMap !== map) {
+      this.scene.remove(this.customGlbMap.root);
+      this.customGlbMap.dispose();
+    }
+    this.customGlbMap = map;
+
+    if (map) {
+      this.world.root.visible = false;
+      this.scene.add(map.root);
+      map.root.updateMatrixWorld(true);
+      setGlbMapCollisionData(
+        map.collisionMeshes,
+        map.obstacleBoxes,
+        map.halfSize,
+        map.floorMinY,
+        map.spawns
+      );
+      const sp = map.spawns[0] ?? { x: 0, y: 0.2, z: 0, yaw: Math.PI };
+      this.movement.resetAt(sp.x, sp.y, sp.z, sp.yaw);
+      this.aimYaw = sp.yaw;
+      this.aimPitch = 0.04;
+      this.rig.root.position.set(this.movement.x, this.movement.y, this.movement.z);
+      this.rig.root.rotation.set(0, 0, 0);
+      this.bots.resetAll(this.movement.x, this.movement.z);
+      this.spawnProtectTimer = 1.8;
+      this.snapCameraBehindSpawn();
+    } else {
+      clearGlbMapCollisionData();
+      this.world.root.visible = true;
+      const def = loadActiveMap(this.currentMapId);
+      this.movement.resetAt(def.playerSpawn.x, def.playerSpawn.y, def.playerSpawn.z, def.playerSpawn.yaw);
+      this.aimYaw = def.playerSpawn.yaw;
+      this.aimPitch = 0.04;
+      this.bots.resetAll(this.movement.x, this.movement.z);
+      this.snapCameraBehindSpawn();
+    }
+    this.emitHud();
+  }
+
+  public applyRemoteDamage(
+    amount: number,
+    fromX: number | undefined,
+    fromY: number | undefined,
+    fromZ: number | undefined,
+    killed: boolean
+  ) {
+    if (!this.selfAlive || this.spawnProtectTimer > 0) return;
+    this.selfHp = Math.max(0, this.selfHp - Math.max(0, amount));
+    this.hitImpulse = Math.max(this.hitImpulse, 0.85);
+    this.hitFlash = Math.max(this.hitFlash, 0.9);
+    this.camShake = Math.max(this.camShake, killed ? 0.42 : 0.25);
+    this.sound.playPlayerHurt();
+    this.particles.spawnSparks(this.movement.x, this.movement.y + 1.1, this.movement.z, 6, 0xff4757);
+
+    // Calcular dirección relativa del atacante para el arco indicador de daño
+    if (typeof fromX === 'number' && typeof fromZ === 'number') {
+      const dx = fromX - this.movement.x;
+      const dz = fromZ - this.movement.z;
+      const angleToAttacker = Math.atan2(dx, dz);
+      let rel = angleToAttacker - this.aimYaw;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      // 0 rad = frente (arriba del HUD), +PI/2 = derecha, -PI/2 = izquierda
+      this.damageDirAngle = -rel;
+      this.damageDirFlash = 1.0;
+    }
+
+    if (killed || this.selfHp <= 0) {
+      this.selfAlive = false;
+      this.selfHp = 0;
+      this.selfRespawnTimer = 2.5;
+      this.grapple.cancel();
+      this.particles.spawnExplosion(this.movement.x, this.movement.y + 1.0, this.movement.z, 2.2);
+      this.sound.playExplosion(0.75);
+      this.rig.root.visible = false;
+    }
+    this.emitHud();
+  }
+
+  public syncSelfFromServer(hp: number, maxHp: number, alive: boolean, spawnProtected?: boolean) {
+    this.selfMaxHp = maxHp || 100;
+    const serverRespawned = !this.lastServerAlive && alive;
+    const serverHpDropped = hp < this.lastServerHp;
+    const serverDied = this.lastServerAlive && !alive;
+    this.lastServerHp = hp;
+    this.lastServerAlive = alive;
+
+    if (serverRespawned) {
+      this.selfAlive = true;
+      this.selfHp = hp;
+      this.selfRespawnTimer = 0;
+      this.spawnProtectTimer = 1.8;
+      this.rig.root.visible = true;
+      this.resetPosition();
+    } else if (serverDied) {
+      this.selfAlive = false;
+      this.selfHp = 0;
+      this.selfRespawnTimer = 2.5;
+      this.rig.root.visible = false;
+    } else if (serverHpDropped && this.selfAlive) {
+      this.selfHp = Math.min(this.selfHp, hp);
+    }
+
+    if (spawnProtected && this.spawnProtectTimer < 0.25 && serverRespawned) {
+      this.spawnProtectTimer = 1.8;
+    }
+  }
+
+  public setRemoteCustomSkin(playerId: string, model: LoadedChibiGltf | null) {
+    const entry = this.remoteRigs.get(playerId);
+    if (!entry) {
+      if (model) this.pendingRemoteSkins.set(playerId, model);
+      return;
+    }
+    if (entry.customSkin && entry.customSkin !== model) {
+      entry.rig.attachCustomGltf(null);
+      entry.customSkin.dispose();
+    }
+    entry.customSkin = model;
+    entry.rig.attachCustomGltf(model);
+  }
+
+  public markRemoteDisconnecting(playerId: string, disconnecting: boolean) {
+    const entry = this.remoteRigs.get(playerId);
+    if (!entry) return;
+    entry.disconnecting = disconnecting;
+    drawOverheadBar(entry.bar, entry.name, entry.hp, entry.maxHp, entry.spawnProtected, disconnecting);
+    entry.rig.setOpacity(disconnecting ? 0.38 : entry.spawnProtected ? 0.58 : 1);
+  }
+
+  public removeRemotePlayerWithFx(playerId: string, playDissolve = true) {
+    const entry = this.remoteRigs.get(playerId);
+    if (!entry) return;
+    if (playDissolve) {
+      const p = entry.rig.root.position;
+      this.particles.spawnSparks(p.x, p.y + 1.0, p.z, 18, 0x38bdf8);
+      this.particles.spawnSmoke(p.x, p.y + 0.9, p.z, 1.35, 0x94a3b8);
+      const pan = this.computeSpatialPan(p.x, p.y, p.z);
+      this.sound.playDisconnect(pan);
+    }
+    entry.bar.dispose();
+    if (entry.customSkin) {
+      entry.rig.attachCustomGltf(null);
+      entry.customSkin.dispose();
+    }
+    this.scene.remove(entry.rig.root);
+    entry.rig.dispose();
+    this.remoteRigs.delete(playerId);
+  }
+
+  private computeSpatialPan(wx: number, wy: number, wz: number): number {
+    this.camera.getWorldDirection(_camDir);
+    _camRight.crossVectors(_camDir, _worldUpAxis);
+    if (_camRight.lengthSq() < 1e-5) return 0;
+    _camRight.normalize();
+    _spatialVec.set(wx - this.camera.position.x, wy - this.camera.position.y, wz - this.camera.position.z);
+    const dist = _spatialVec.length();
+    if (dist < 0.1) return 0;
+    _spatialVec.divideScalar(dist);
+    return THREE.MathUtils.clamp(_spatialVec.dot(_camRight), -1, 1);
   }
 
   public triggerGrapple() {
@@ -590,10 +927,25 @@ export class PlaygroundEngine {
         });
         rig.setWeaponStyle(nextWeapon);
         rig.root.position.set(p.x, p.y, p.z);
+        const bar = createOverheadBar();
+        rig.root.add(bar.sprite);
         this.scene.add(rig.root);
+        const pendingSkin = this.pendingRemoteSkins.get(p.id) ?? null;
+        if (pendingSkin) {
+          this.pendingRemoteSkins.delete(p.id);
+          rig.attachCustomGltf(pendingSkin);
+        }
         entry = {
           rig,
           animSM: new AnimStateMachine(),
+          bar,
+          customSkin: pendingSkin,
+          name: p.name || 'Ninja',
+          hp: p.hp ?? 100,
+          maxHp: p.maxHp ?? 100,
+          alive: p.alive,
+          spawnProtected: Boolean(p.spawnProtected),
+          disconnecting: Boolean(p.disconnecting),
           targetX: p.x,
           targetY: p.y,
           targetZ: p.z,
@@ -615,6 +967,7 @@ export class PlaygroundEngine {
           packetAge: 0,
           stride: 0,
         };
+        drawOverheadBar(bar, entry.name, entry.hp, entry.maxHp, entry.spawnProtected, entry.disconnecting);
         this.remoteRigs.set(p.id, entry);
       } else {
         entry.rig.setColors({
@@ -626,14 +979,24 @@ export class PlaygroundEngine {
           mask: p.vehicle?.ninjaMaskColor,
           eye: p.vehicle?.ninjaEyeColor,
         });
-        // Detectar pulso de disparo para reproducir recoil + fogonazo en remoto
+        entry.rig.setWeaponStyle(nextWeapon);
+        // Detectar pulso de disparo para reproducir recoil + fogonazo + audio espacial en remoto
         const fp = p.firePulse ?? entry.lastFirePulse;
         if (fp > entry.lastFirePulse) {
           entry.lastFirePulse = fp;
           entry.recoilImpulse = 0.85;
           entry.rig.triggerMuzzleFlash(nextWeapon === 'shotgun' ? 1.45 : nextWeapon === 'smg' ? 0.8 : 0.95);
+          const dist = entry.rig.root.position.distanceTo(this.camera.position);
+          const pan = this.computeSpatialPan(entry.rig.root.position.x, entry.rig.root.position.y, entry.rig.root.position.z);
+          this.sound.playDistantShot(dist, pan);
         }
       }
+      entry.name = p.name || entry.name;
+      entry.hp = p.hp ?? entry.hp;
+      entry.maxHp = p.maxHp ?? entry.maxHp;
+      entry.alive = p.alive;
+      entry.spawnProtected = Boolean(p.spawnProtected);
+      entry.disconnecting = Boolean(p.disconnecting);
       entry.targetX = p.x;
       entry.targetY = p.y;
       entry.targetZ = p.z;
@@ -650,13 +1013,14 @@ export class PlaygroundEngine {
       entry.isGrappling = Boolean(p.isGrappling);
       entry.packetAge = 0;
       entry.rig.root.visible = p.alive;
+      entry.bar.sprite.visible = p.alive;
+      entry.rig.setOpacity(entry.disconnecting ? 0.38 : entry.spawnProtected ? 0.58 : 1);
+      drawOverheadBar(entry.bar, entry.name, entry.hp, entry.maxHp, entry.spawnProtected, entry.disconnecting);
     }
 
-    for (const [id, entry] of this.remoteRigs.entries()) {
+    for (const id of Array.from(this.remoteRigs.keys())) {
       if (!aliveIds.has(id)) {
-        this.scene.remove(entry.rig.root);
-        entry.rig.dispose();
-        this.remoteRigs.delete(id);
+        this.removeRemotePlayerWithFx(id, true);
       }
     }
   }
@@ -788,7 +1152,7 @@ export class PlaygroundEngine {
   // ---- Disparo con raycast unificado contra paredes, coberturas, rampas y bots ----
 
   private fireShot() {
-    if (this.paused || this.fireCooldown > 0 || this.reloadTimer > 0) return;
+    if (this.paused || !this.selfAlive || this.fireCooldown > 0 || this.reloadTimer > 0) return;
 
     const spec = PLAYER_WEAPONS[this.weaponId];
     const curAmmo = this.ammoByWeapon[this.weaponId];
@@ -807,7 +1171,22 @@ export class PlaygroundEngine {
     this.rig.muzzlePoint.getWorldPosition(_muzzlePos);
     this.camera.getWorldDirection(_camDir);
 
-    const botTargets = this.bots.getTargets();
+    // FFA real: incluir bots + TODOS los jugadores remotos vivos (sin fuego amigo ni equipos)
+    const botTargets: BotHitboxTarget[] = [...this.bots.getTargets()];
+    for (const [playerId, entry] of this.remoteRigs.entries()) {
+      if (!entry.alive || entry.disconnecting) continue;
+      botTargets.push({
+        id: `plr:${playerId}`,
+        x: entry.rig.root.position.x,
+        y: entry.rig.root.position.y,
+        z: entry.rig.root.position.z,
+        bodyRadius: 0.44,
+        bodyHeight: 1.04,
+        headCenterY: 1.42,
+        headRadius: 0.48,
+        alive: true,
+      });
+    }
     const hits = fireWeaponRaycasts(spec, this.camera.position, _camDir, _muzzlePos, this.adsBlend, botTargets);
 
     this.particles.spawnSparks(
@@ -823,6 +1202,7 @@ export class PlaygroundEngine {
     let hitAnyHead = false;
     let hitAnyKill = false;
     const damageByBot = new Map<string, number>();
+    const damageByPlayer = new Map<string, { dmg: number; head: boolean; ix: number; iy: number; iz: number }>();
 
     for (const h of hits) {
       // Trazadora dibujada ESTRICTAMENTE hasta `hit.point` (o `maxRange` si apuntó al cielo)
@@ -834,19 +1214,74 @@ export class PlaygroundEngine {
         const isHead = h.kind === 'bot_head';
         const dmg = computeDamageAtDistance(spec, h.distance, isHead);
         if (h.botId) {
-          damageByBot.set(h.botId, (damageByBot.get(h.botId) ?? 0) + dmg);
+          if (h.botId.startsWith('plr:')) {
+            const targetId = h.botId.slice(4);
+            const entry = this.remoteRigs.get(targetId);
+            if (entry && !entry.spawnProtected) {
+              const prev = damageByPlayer.get(targetId) ?? {
+                dmg: 0,
+                head: false,
+                ix: h.point.x,
+                iy: h.point.y,
+                iz: h.point.z,
+              };
+              damageByPlayer.set(targetId, {
+                dmg: prev.dmg + dmg,
+                head: prev.head || isHead,
+                ix: h.point.x,
+                iy: h.point.y,
+                iz: h.point.z,
+              });
+              this.particles.spawnSparks(h.point.x, h.point.y, h.point.z, isHead ? 7 : 5, isHead ? 0xfde047 : 0xff4757);
+              if (isHead) hitAnyHead = true;
+              else hitAnyBody = true;
+            }
+          } else {
+            damageByBot.set(h.botId, (damageByBot.get(h.botId) ?? 0) + dmg);
+            this.particles.spawnSparks(h.point.x, h.point.y, h.point.z, isHead ? 6 : 4, isHead ? 0xfde047 : 0xff6a1a);
+            if (isHead) hitAnyHead = true;
+            else hitAnyBody = true;
+          }
         }
-        this.particles.spawnSparks(h.point.x, h.point.y, h.point.z, isHead ? 6 : 4, isHead ? 0xfde047 : 0xff6a1a);
-        if (isHead) hitAnyHead = true;
-        else hitAnyBody = true;
       } else {
-        // Muro, caja de cobertura, barrera Jersey, rampa o suelo: detiene bala, chispas y marca de impacto
+        // Muro, caja de cobertura, barrera Jersey, rampa, malla GLB o suelo: detiene bala, chispas y marca
         this.particles.spawnSparks(h.point.x, h.point.y, h.point.z, this.weaponId === 'shotgun' ? 3 : 5, 0xfbbf24);
         this.impactDecals.stamp(h.point, h.normal, this.weaponId === 'shotgun' ? 0.78 : 1.0);
       }
     }
 
-    // Aplicar daño acumulado (permite que múltiples perdigones de escopeta sumen de golpe)
+    // Enviar impactos PvP reales al servidor LAN / host P2P (acumulando perdigones de escopeta)
+    damageByPlayer.forEach((info, targetId) => {
+      const entry = this.remoteRigs.get(targetId);
+      if (entry) {
+        entry.recoilImpulse = Math.max(entry.recoilImpulse, 0.45);
+        if (entry.hp - info.dmg <= 0) {
+          hitAnyKill = true;
+          this.kills += 1;
+          this.particles.spawnExplosion(
+            entry.rig.root.position.x,
+            entry.rig.root.position.y + 1.0,
+            entry.rig.root.position.z,
+            2.2
+          );
+          this.sound.playImpact(1.0);
+        }
+      }
+      this.onPvpHit?.({
+        targetId,
+        damage: Math.min(200, info.dmg),
+        headshot: info.head,
+        weaponId: this.weaponId,
+        ix: info.ix,
+        iy: info.iy,
+        iz: info.iz,
+        fromX: this.movement.x,
+        fromY: this.movement.y + 1.2,
+        fromZ: this.movement.z,
+      });
+    });
+
+    // Aplicar daño acumulado en bots de práctica
     damageByBot.forEach((totalDmg, botId) => {
       const res = this.bots.applyDamage(botId, totalDmg);
       if (res.killed) {
@@ -943,6 +1378,14 @@ export class PlaygroundEngine {
       grappleCooldownRatio: gState.cooldownRatio,
       grappleCooldownLeft: gState.cooldownLeft,
       grappleIsLedge: gState.isLedgeTarget,
+      hp: Math.round(this.selfHp),
+      maxHp: this.selfMaxHp,
+      alive: this.selfAlive,
+      respawnTimer: Number(this.selfRespawnTimer.toFixed(1)),
+      spawnProtected: this.spawnProtectTimer > 0,
+      damageDirAngle: this.damageDirAngle,
+      damageDirFlash: this.damageDirFlash,
+      customMapName: this.customGlbMap?.name ?? null,
     });
   }
 
@@ -1083,6 +1526,37 @@ export class PlaygroundEngine {
       return;
     }
 
+    // Timers de protección al aparecer, indicador direccional de daño y respawn local
+    if (this.spawnProtectTimer > 0) {
+      this.spawnProtectTimer = Math.max(0, this.spawnProtectTimer - dt);
+    }
+    this.rig.setOpacity(this.spawnProtectTimer > 0 ? 0.58 : 1.0);
+    if (this.damageDirFlash > 0) {
+      this.damageDirFlash = Math.max(0, this.damageDirFlash - dt * 1.4);
+    }
+    if (!this.selfAlive) {
+      this.selfRespawnTimer = Math.max(0, this.selfRespawnTimer - dt);
+      if (this.selfRespawnTimer <= 0) {
+        this.selfAlive = true;
+        this.selfHp = this.selfMaxHp;
+        this.spawnProtectTimer = 1.8;
+        this.rig.root.visible = true;
+        if (this.customGlbMap && this.customGlbMap.spawns.length > 0) {
+          const sp = this.customGlbMap.spawns[Math.floor(Math.random() * this.customGlbMap.spawns.length)];
+          this.movement.resetAt(sp.x, sp.y, sp.z, sp.yaw);
+          this.aimYaw = sp.yaw;
+          this.snapCameraBehindSpawn();
+        } else {
+          this.resetPosition();
+        }
+      }
+      this.particles.update(dt);
+      this.emitHud();
+      this.renderer.render(this.scene, this.camera);
+      this.scheduleNext();
+      return;
+    }
+
     // Inputs combinados (teclado + táctil)
     let moveX = this.touch.moveX;
     let moveY = this.touch.moveY;
@@ -1153,6 +1627,15 @@ export class PlaygroundEngine {
       },
       this.tuning
     );
+
+    // Rescate automático si el jugador cae fuera de los límites de un mapa `.glb`
+    if (this.customGlbMap && moveSnap.y < GLB_FLOOR_MIN_Y) {
+      const sp = this.customGlbMap.spawns[0] ?? { x: 0, y: 0.2, z: 0, yaw: Math.PI };
+      this.grapple.cancel();
+      this.movement.resetAt(sp.x, sp.y, sp.z, sp.yaw);
+      this.aimYaw = sp.yaw;
+      this.snapCameraBehindSpawn();
+    }
 
     this.lastMoveState = moveSnap.state;
     this.lastSlideCooldownRatio = moveSnap.slideCooldownRatio;
@@ -1256,12 +1739,16 @@ export class PlaygroundEngine {
     // 5. Actualizar bots de práctica (IA estática / strafe / combate con línea de visión real)
     this.bots.update(dt, moveSnap.x, moveSnap.y, moveSnap.z, this.camera.quaternion, (shotEv) => {
       this.spawnTracer(shotEv.from, shotEv.to, 0xff5a5f, 0.05, 0.11);
-      this.sound.playDistantShot(shotEv.from.distanceTo(this.rig.root.position));
-      if (shotEv.hitPlayer) {
-        this.hitImpulse = Math.max(this.hitImpulse, 0.65);
-        this.hitFlash = Math.max(this.hitFlash, 0.72);
-        this.camShake = Math.max(this.camShake, 0.22);
-        this.particles.spawnSparks(moveSnap.x, moveSnap.y + 1.1, moveSnap.z, 4, 0xff5a5f);
+      const pan = this.computeSpatialPan(shotEv.from.x, shotEv.from.y, shotEv.from.z);
+      this.sound.playDistantShot(shotEv.from.distanceTo(this.rig.root.position), pan);
+      if (shotEv.hitPlayer && shotEv.damage > 0) {
+        this.applyRemoteDamage(
+          shotEv.damage,
+          shotEv.from.x,
+          shotEv.from.y,
+          shotEv.from.z,
+          this.selfHp - shotEv.damage <= 0
+        );
       } else {
         this.particles.spawnSparks(shotEv.to.x, shotEv.to.y, shotEv.to.z, 3, 0xfbbf24);
       }
@@ -1318,6 +1805,14 @@ export class PlaygroundEngine {
         grappleCooldownRatio: gState.cooldownRatio,
         grappleCooldownLeft: gState.cooldownLeft,
         grappleIsLedge: gState.isLedgeTarget,
+        hp: Math.round(this.selfHp),
+        maxHp: this.selfMaxHp,
+        alive: this.selfAlive,
+        respawnTimer: Number(this.selfRespawnTimer.toFixed(1)),
+        spawnProtected: this.spawnProtectTimer > 0,
+        damageDirAngle: this.damageDirAngle,
+        damageDirFlash: this.damageDirFlash,
+        customMapName: this.customGlbMap?.name ?? null,
       });
     }
 
@@ -1557,14 +2052,26 @@ export class PlaygroundEngine {
       t.mat.dispose();
     }
     for (const entry of this.remoteRigs.values()) {
+      entry.bar.dispose();
+      if (entry.customSkin) {
+        entry.rig.attachCustomGltf(null);
+        entry.customSkin.dispose();
+      }
       this.scene.remove(entry.rig.root);
       entry.rig.dispose();
     }
     this.remoteRigs.clear();
+    for (const s of this.pendingRemoteSkins.values()) s.dispose();
+    this.pendingRemoteSkins.clear();
     this.tracerGeo.dispose();
     this.grapple.dispose();
     this.impactDecals.dispose();
     this.bots.dispose();
+    if (this.customGlbMap) {
+      this.scene.remove(this.customGlbMap.root);
+      this.customGlbMap.dispose();
+      this.customGlbMap = null;
+    }
     if (this.customGltf) {
       this.rig.attachCustomGltf(null);
       this.customGltf.dispose();

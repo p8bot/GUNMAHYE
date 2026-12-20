@@ -4,9 +4,10 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, Radio, Skull, Volume2, VolumeX, X } from 'lucide-react';
+import { Minus, Plus, Radio, Shield, Skull, Volume2, VolumeX, X } from 'lucide-react';
 import {
   DEFAULT_VEHICLE_CONFIG,
+  type ClientMessage,
   type GameModeId,
   type PlayerNetState,
   type RoomSummary,
@@ -14,8 +15,10 @@ import {
   type VehicleConfig,
 } from './shared/protocol';
 import type { AnimRigColors } from './game/core/animRig';
+import { AssetTransferManager, type AssetProgressEvent } from './game/core/assetTransfer';
 import { MAX_PRACTICE_BOTS, type BotBehavior } from './game/core/botSystem';
-import { parseChibiGltfFile } from './game/core/chibiGltfLoader';
+import { parseChibiGltfBuffer, parseChibiGltfFile } from './game/core/chibiGltfLoader';
+import { parseGlbMapBuffer } from './game/world/glbMapLoader';
 import { DEFAULT_MOVEMENT_TUNING, type MovementTuning } from './game/core/movementController';
 import {
   PlaygroundEngine,
@@ -69,7 +72,23 @@ const INITIAL_HUD: PlaygroundHudSnapshot = {
   grappleCooldownRatio: 0,
   grappleCooldownLeft: 0,
   grappleIsLedge: false,
+  hp: 100,
+  maxHp: 100,
+  alive: true,
+  respawnTimer: 0,
+  spawnProtected: false,
+  damageDirAngle: 0,
+  damageDirFlash: 0,
+  customMapName: null,
 };
+
+interface KillFeedEntry {
+  id: number;
+  killer: string;
+  victim: string;
+  weapon: string;
+  expiresAt: number;
+}
 
 const BEHAVIOR_LABELS: Array<{ id: BotBehavior; label: string }> = [
   { id: 'static', label: 'Estático' },
@@ -108,6 +127,13 @@ export default function App() {
   const [currentRoomCode, setCurrentRoomCode] = useState<string | null>(null);
   const [lanError, setLanError] = useState<string | null>(null);
   const [roomPlayerCount, setRoomPlayerCount] = useState(0);
+
+  // Toast de descarga de skins / mapas LAN/P2P + killfeed discreto
+  const assetMgrRef = useRef<AssetTransferManager | null>(null);
+  const [assetToast, setAssetToast] = useState<AssetProgressEvent | null>(null);
+  const [killFeed, setKillFeed] = useState<KillFeedEntry[]>([]);
+  const killIdRef = useRef(0);
+  const toastHideTimerRef = useRef<number>(0);
 
   // Diseño de HUD táctil persistente en % de pantalla (`settingsStore` -> `localStorage`)
   const [hudLayout, setHudLayout] = useState<HudLayout>(() => loadHudLayout());
@@ -179,11 +205,92 @@ export default function App() {
       enabled: initial.grappleEnabled,
       cooldown: initial.grappleCooldown,
     });
+    engine.setOnPvpHit((ev) => {
+      const msg: ClientMessage = {
+        type: 'pvp_hit',
+        targetId: ev.targetId,
+        damage: ev.damage,
+        headshot: ev.headshot,
+        weaponId: ev.weaponId,
+        ix: ev.ix,
+        iy: ev.iy,
+        iz: ev.iz,
+        fromX: ev.fromX,
+        fromY: ev.fromY,
+        fromZ: ev.fromZ,
+      };
+      if (activeNetKindRef.current === 'lan') {
+        netRef.current?.send(msg);
+      } else if (activeNetKindRef.current === 'p2p') {
+        p2pRef.current?.send(msg);
+      }
+    });
 
     return () => {
+      engine.setOnPvpHit(null);
       engine.dispose();
       engineRef.current = null;
     };
+  }, []);
+
+  // Gestor offline de transferencia por fragmentos (skins `.glb` / mapas `.glb` en LAN/P2P)
+  useEffect(() => {
+    const sendActiveNet = (msg: ClientMessage) => {
+      if (activeNetKindRef.current === 'lan') netRef.current?.send(msg);
+      else if (activeNetKindRef.current === 'p2p') p2pRef.current?.send(msg);
+    };
+    const mgr = new AssetTransferManager(
+      sendActiveNet,
+      (ev) => {
+        setAssetToast(ev);
+        if (toastHideTimerRef.current) {
+          window.clearTimeout(toastHideTimerRef.current);
+          toastHideTimerRef.current = 0;
+        }
+        if (ev.done) {
+          toastHideTimerRef.current = window.setTimeout(() => {
+            setAssetToast((prev) => (prev?.assetId === ev.assetId ? null : prev));
+          }, 1500);
+        }
+      },
+      (kind, assetId, ownerId, name, buf) => {
+        if (kind === 'skin') {
+          void parseChibiGltfBuffer(buf, name, undefined, assetId)
+            .then((loaded) => {
+              engineRef.current?.setRemoteCustomSkin(ownerId, loaded);
+            })
+            .catch(() => {
+              // Fallback silencioso al Chibi Ninja integrado si el archivo remoto falla
+            });
+        } else if (kind === 'map') {
+          void parseGlbMapBuffer(buf, name, assetId)
+            .then((loadedMap) => {
+              engineRef.current?.setCustomGlbMap(loadedMap);
+            })
+            .catch(() => {
+              // Fallback silencioso al mapa integrado
+            });
+        }
+      }
+    );
+    assetMgrRef.current = mgr;
+    return () => {
+      if (toastHideTimerRef.current) window.clearTimeout(toastHideTimerRef.current);
+      mgr.dispose();
+      assetMgrRef.current = null;
+    };
+  }, []);
+
+  // Limpiar entradas expiradas del killfeed
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      const now = Date.now();
+      setKillFeed((prev) => {
+        const next = prev.filter((k) => k.expiresAt > now);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 1000);
+    return () => window.clearInterval(t);
   }, []);
 
   // Manejador unificado de mensajes LAN / P2P
@@ -209,17 +316,40 @@ export default function App() {
         setShowSettingsModal(false);
         setMode('playing');
         engineRef.current?.setMode('playing');
+        // Compartir nuestra skin/mapa .glb local con la sala automáticamente
+        window.setTimeout(() => assetMgrRef.current?.reannounceAll(), 450);
       } else if (msg.type === 'state_snapshot') {
         if (activeNetKindRef.current !== source) return;
         remotePlayersRef.current = msg.players;
         setRoomPlayerCount(msg.players.length);
         engineRef.current?.syncRemotePlayers(msg.players, localId);
+        const me = msg.players.find((p) => p.id === localId);
+        if (me) {
+          engineRef.current?.syncSelfFromServer(me.hp, me.maxHp, me.alive, me.spawnProtected);
+        }
+      } else if (msg.type === 'player_disconnecting') {
+        if (activeNetKindRef.current !== source) return;
+        engineRef.current?.markRemoteDisconnecting(msg.playerId, true);
       } else if (msg.type === 'player_left') {
         if (activeNetKindRef.current !== source) return;
+        const leftPlayer = remotePlayersRef.current.find((p) => p.id === msg.playerId);
         const next = remotePlayersRef.current.filter((p) => p.id !== msg.playerId);
         remotePlayersRef.current = next;
         setRoomPlayerCount(next.length);
-        engineRef.current?.syncRemotePlayers(next, localId);
+        engineRef.current?.removeRemotePlayerWithFx(msg.playerId, true);
+        if (leftPlayer) {
+          const id = ++killIdRef.current;
+          setKillFeed((prev) => [
+            ...prev.slice(-3),
+            {
+              id,
+              killer: msg.reason === 'timeout' ? 'Desconexión' : 'Sala',
+              victim: leftPlayer.name,
+              weapon: msg.reason === 'timeout' ? '5s timeout' : 'salió',
+              expiresAt: Date.now() + 4500,
+            },
+          ]);
+        }
       } else if (msg.type === 'player_joined') {
         if (activeNetKindRef.current !== source) return;
         const exists = remotePlayersRef.current.some((p) => p.id === msg.player.id);
@@ -227,6 +357,28 @@ export default function App() {
         remotePlayersRef.current = next;
         setRoomPlayerCount(next.length);
         engineRef.current?.syncRemotePlayers(next, localId);
+        window.setTimeout(() => assetMgrRef.current?.reannounceAll(), 350);
+      } else if (msg.type === 'damage_event') {
+        if (activeNetKindRef.current !== source) return;
+        if (msg.targetId === localId) {
+          engineRef.current?.applyRemoteDamage(msg.amount, msg.fromX, msg.fromY, msg.fromZ, msg.killed);
+        }
+      } else if (msg.type === 'kill_feed') {
+        if (activeNetKindRef.current !== source) return;
+        const id = ++killIdRef.current;
+        setKillFeed((prev) => [
+          ...prev.slice(-3),
+          {
+            id,
+            killer: msg.entry.killerName,
+            victim: msg.entry.victimName,
+            weapon: msg.entry.cause,
+            expiresAt: Date.now() + 6000,
+          },
+        ]);
+      } else if (msg.type === 'asset_announce' || msg.type === 'asset_request' || msg.type === 'asset_chunk') {
+        if (activeNetKindRef.current !== source) return;
+        void assetMgrRef.current?.handleServerMessage(msg);
       }
     },
     []
@@ -366,6 +518,23 @@ export default function App() {
     },
     [persistSettings]
   );
+
+  const handleImportGlbMap = useCallback(async (file: File) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const loadedMap = await parseGlbMapBuffer(buf, file.name);
+      engineRef.current?.setCustomGlbMap(loadedMap);
+      if (activeNetKindRef.current !== 'none') {
+        void assetMgrRef.current?.registerAndAnnounce('map', loadedMap.id, loadedMap.name, buf);
+      }
+    } catch (err) {
+      setLanError(err instanceof Error ? err.message : 'No se pudo cargar el mapa .glb');
+    }
+  }, []);
+
+  const handleClearGlbMap = useCallback(() => {
+    engineRef.current?.setCustomGlbMap(null);
+  }, []);
 
   const handleToggleGrapple = useCallback(
     (enabled: boolean) => {
@@ -539,6 +708,7 @@ export default function App() {
               const loaded = await parseChibiGltfFile(file, appSettings.ninjaColors);
               engineRef.current?.setCustomGltf(loaded);
               setCustomModelName(file.name);
+              void assetMgrRef.current?.registerAndAnnounce('skin', loaded.id, file.name, loaded.rawBuffer);
             } catch (err) {
               setModelError(err instanceof Error ? err.message : 'Error al importar el modelo 3D.');
             } finally {
@@ -706,25 +876,92 @@ export default function App() {
       {/* ===== ESTADO: JUGANDO ===== */}
       {mode === 'playing' && (
         <>
-          {/* Contador mínimo de bajas / bots + sala LAN/P2P activa */}
-          <div className="pointer-events-none fixed left-3 top-[58px] z-10 flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/78 px-2 py-1 text-[10px] text-slate-200">
-            <span className="flex items-center gap-1 font-mono-tabular font-bold text-amber-300">
-              <Skull className="h-3 w-3" />
-              {hud.kills}
-            </span>
-            <span className="text-white/20">·</span>
-            <span className="font-mono-tabular text-slate-300">{hud.botCount} bots</span>
-            {currentRoomCode && (
-              <>
-                <span className="text-white/20">·</span>
-                <span className="flex items-center gap-1 font-mono-tabular font-bold text-sky-300">
-                  <Radio className="h-3 w-3" />
-                  {currentRoomCode}
-                  {roomPlayerCount > 0 ? ` (${roomPlayerCount})` : ''}
-                </span>
-              </>
-            )}
+          {/* Contador mínimo de bajas / bots + sala LAN/P2P + barra de vida propia */}
+          <div className="pointer-events-none fixed left-3 top-[58px] z-10 flex flex-col gap-1.5">
+            <div className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/82 px-2 py-1 text-[10px] text-slate-200">
+              <span className="flex items-center gap-1 font-mono-tabular font-bold text-amber-300">
+                <Skull className="h-3 w-3" />
+                {hud.kills}
+              </span>
+              <span className="text-white/20">·</span>
+              <span className="font-mono-tabular text-slate-300">{hud.botCount} bots</span>
+              {currentRoomCode && (
+                <>
+                  <span className="text-white/20">·</span>
+                  <span className="flex items-center gap-1 font-mono-tabular font-bold text-sky-300">
+                    <Radio className="h-3 w-3" />
+                    {currentRoomCode}
+                    {roomPlayerCount > 0 ? ` (${roomPlayerCount})` : ''}
+                  </span>
+                </>
+              )}
+            </div>
+
+            {/* Barra de vida propia + escudo de aparición */}
+            <div className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/82 px-2 py-1">
+              <div className="h-2 w-24 overflow-hidden rounded-full bg-white/15">
+                <div
+                  className={`h-full transition-all duration-100 ${
+                    hud.spawnProtected
+                      ? 'bg-sky-400'
+                      : hud.hp > 55
+                        ? 'bg-emerald-400'
+                        : hud.hp > 28
+                          ? 'bg-amber-400'
+                          : 'bg-rose-500'
+                  }`}
+                  style={{ width: `${Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100))}%` }}
+                />
+              </div>
+              <span className="font-mono-tabular text-[10px] font-bold text-white">{hud.hp}</span>
+              {hud.spawnProtected && (
+                <Shield className="h-3 w-3 text-sky-300" />
+              )}
+            </div>
           </div>
+
+          {/* Killfeed discreto en esquina superior derecha */}
+          {killFeed.length > 0 && (
+            <div className="pointer-events-none fixed right-3 top-[60px] z-10 flex flex-col items-end gap-1">
+              {killFeed.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex items-center gap-1 rounded-md border border-white/10 bg-[#0c1524]/82 px-2 py-0.5 text-[10px] font-semibold text-slate-100"
+                >
+                  <span className="text-amber-300">{entry.killer}</span>
+                  <span className="text-slate-400">[{entry.weapon}]</span>
+                  <span className="text-rose-300">{entry.victim}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Indicador direccional de daño recibido */}
+          {hud.damageDirFlash > 0.04 && (
+            <div
+              className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center"
+              style={{ opacity: Math.min(1, hud.damageDirFlash) }}
+            >
+              <div
+                className="relative h-36 w-36"
+                style={{ transform: `rotate(${(hud.damageDirAngle * 180) / Math.PI}deg)` }}
+              >
+                <div className="mx-auto h-2 w-12 rounded-full bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.9)]" />
+              </div>
+            </div>
+          )}
+
+          {/* Overlay discreto al ser eliminado / reapareciendo */}
+          {!hud.alive && (
+            <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-center bg-[#190509]/45">
+              <div className="rounded-2xl border border-rose-400/40 bg-[#0c1524]/92 px-6 py-4 text-center shadow-2xl">
+                <div className="text-sm font-bold tracking-wider text-rose-300 uppercase">Eliminado</div>
+                <div className="mt-1 font-mono-tabular text-2xl font-black text-white">
+                  {hud.respawnTimer.toFixed(1)}s
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Mira minimalista siempre centrada + hitmarker diferenciado */}
           <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
@@ -847,6 +1084,9 @@ export default function App() {
         onSelectMap={handleSelectMap}
         onToggleGrapple={handleToggleGrapple}
         onGrappleCooldownChange={handleGrappleCooldownChange}
+        customMapName={hud.customMapName}
+        onImportGlbMap={handleImportGlbMap}
+        onClearGlbMap={handleClearGlbMap}
       />
 
       {/* Modal Multijugador LAN / P2P (compartido entre Menú Principal y Pausa) */}
@@ -875,6 +1115,26 @@ export default function App() {
         onSave={handleSaveHudLayout}
         onCancel={handleCancelHudEditor}
       />
+
+      {/* Toast discreto de descarga de skins / mapas LAN/P2P */}
+      {assetToast && (
+        <div className="pointer-events-none fixed bottom-4 left-1/2 z-50 w-[260px] -translate-x-1/2 rounded-xl border border-sky-400/35 bg-[#0c1524]/95 px-3 py-2 shadow-xl">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-100">
+            <span className="truncate">
+              {assetToast.assetKind === 'skin'
+                ? `${assetToast.ownerName} está entrando con su skin`
+                : `Descargando mapa: ${assetToast.name}`}
+            </span>
+            <span className="font-mono-tabular shrink-0 text-sky-300">{assetToast.percent}%</span>
+          </div>
+          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+            <div
+              className={`h-full transition-all duration-100 ${assetToast.done ? 'bg-emerald-400' : 'bg-sky-400'}`}
+              style={{ width: `${assetToast.percent}%` }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -20,6 +20,7 @@ import {
   Map as MapIcon,
   Check,
   RefreshCw,
+  Upload,
 } from 'lucide-react';
 import { MAX_PRACTICE_BOTS, type BotBehavior } from '../game/core/botSystem';
 import type { PlaygroundHudSnapshot } from '../game/core/PlaygroundEngine';
@@ -52,6 +53,9 @@ interface PauseMenuModalProps {
   onSelectMap: (id: MapId) => void;
   onToggleGrapple: (enabled: boolean) => void;
   onGrappleCooldownChange: (sec: number) => void;
+  customMapName?: string | null;
+  onImportGlbMap?: (file: File) => void;
+  onClearGlbMap?: () => void;
 }
 
 const BEHAVIOR_OPTIONS: Array<{ id: BotBehavior; title: string; desc: string }> = [
@@ -87,10 +91,14 @@ export const PauseMenuModal: React.FC<PauseMenuModalProps> = ({
   onSelectMap,
   onToggleGrapple,
   onGrappleCooldownChange,
+  customMapName,
+  onImportGlbMap,
+  onClearGlbMap,
 }) => {
   const [tab, setTab] = useState<'room' | 'controls'>('room');
   const [pendingMapId, setPendingMapId] = useState<MapId>(mapId);
   const [justSwitchedLabel, setJustSwitchedLabel] = useState<string | null>(null);
+  const glbInputRef = React.useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
     setPendingMapId(mapId);
@@ -179,6 +187,39 @@ export const PauseMenuModal: React.FC<PauseMenuModalProps> = ({
               );
             })}
           </div>
+
+          {onImportGlbMap && (
+            <div className="mt-2 flex items-center gap-1.5">
+              <input
+                ref={glbInputRef}
+                type="file"
+                accept=".glb,.gltf"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) onImportGlbMap(f);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => glbInputRef.current?.click()}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/12 py-1.5 text-[11px] font-bold text-sky-100 hover:bg-sky-500/22 active:scale-[0.98]"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {customMapName ? `GLB: ${customMapName}` : 'Importar mapa .GLB'}
+              </button>
+              {customMapName && onClearGlbMap && (
+                <button
+                  type="button"
+                  onClick={onClearGlbMap}
+                  className="shrink-0 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[10px] font-semibold text-slate-200 hover:bg-white/10"
+                >
+                  Base
+                </button>
+              )}
+            </div>
+          )}
 
           {hasPendingMap && (
             <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-400/35 bg-amber-500/12 px-2.5 py-1.5">
@@ -362,7 +403,7 @@ export const PauseMenuModal: React.FC<PauseMenuModalProps> = ({
                   </div>
                   <input
                     type="range"
-                    min={3}
+                    min={1}
                     max={10}
                     step={0.5}
                     value={grappleCooldown}

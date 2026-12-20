@@ -195,7 +195,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
   mapId: 'rooftops',
   grappleEnabled: true,
-  grappleCooldown: 6.0,
+  grappleCooldown: 1.0,
 };
 
 export function loadAppSettings(): AppSettings {
@@ -232,7 +232,7 @@ export function loadAppSettings(): AppSettings {
       grappleEnabled: typeof parsed.grappleEnabled === 'boolean' ? parsed.grappleEnabled : DEFAULT_APP_SETTINGS.grappleEnabled,
       grappleCooldown:
         typeof parsed.grappleCooldown === 'number' && Number.isFinite(parsed.grappleCooldown)
-          ? clamp(parsed.grappleCooldown, 3.0, 10.0)
+          ? clamp(parsed.grappleCooldown, 1.0, 10.0)
           : DEFAULT_APP_SETTINGS.grappleCooldown,
     };
   } catch {

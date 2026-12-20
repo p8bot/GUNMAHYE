@@ -151,7 +151,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept=".glb,.gltf"
+                      accept=".glb,.gltf,.gml"
                       className="hidden"
                       onChange={handleFileChange}
                     />
@@ -187,7 +187,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                 {modelError ? (
                   <span className="text-rose-300">{modelError}</span>
                 ) : (
-                  <span className="truncate text-sky-200">Modelo glTF activo: {customModelName}</span>
+                  <span className="truncate text-sky-200">Skin activa (auto-animada): {customModelName}</span>
                 )}
                 {customModelName && onResetModel && (
                   <button

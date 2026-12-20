@@ -233,10 +233,10 @@ export class SoundEngine {
   }
 
   // Disparo lejano del bot o jugadores remotos (suave, con sensación espacial)
-  playDistantShot(distance: number) {
+  playDistantShot(distance: number, pan = 0) {
     if (this.muted || !this.ctx || !this.out) return;
-    const falloff = Math.max(0.08, 1 - distance / 68);
-    this.playFilteredNoise('bandpass', 950 + Math.random() * 260, 1.5, 0.075, 0.16 * falloff, 380);
+    const falloff = Math.max(0.08, 1 - distance / 72);
+    this.playFilteredNoise('bandpass', 950 + Math.random() * 260, 1.5, 0.075, 0.16 * falloff, 380, pan);
   }
 
   // Hitmarker táctico nítido (campana aguda en headshot)
@@ -301,14 +301,14 @@ export class SoundEngine {
     o.stop(now + 0.12);
   }
 
-  playExplosion(intensity = 1) {
+  playExplosion(intensity = 1, pan = 0) {
     if (this.muted || !this.ctx || !this.out) return;
     const now = this.ctx.currentTime;
     const k = Math.min(1.3, Math.max(0.2, intensity));
     // Rugido medio/grave
-    this.playFilteredNoise('lowpass', 480, 0.9, 0.62 * k, 0.38 * k, 95);
+    this.playFilteredNoise('lowpass', 480, 0.9, 0.62 * k, 0.38 * k, 95, pan);
     // Escombros agudos
-    this.playFilteredNoise('highpass', 1800, 0.6, 0.24 * k, 0.12 * k);
+    this.playFilteredNoise('highpass', 1800, 0.6, 0.24 * k, 0.12 * k, undefined, pan);
     // Boom sub-grave
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -318,14 +318,48 @@ export class SoundEngine {
     gain.gain.setValueAtTime(0.38 * k, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
     osc.connect(gain);
-    gain.connect(this.out);
+    this.connectWithPan(gain, pan);
     osc.start(now);
     osc.stop(now + 0.52);
   }
 
-  playImpact(strength = 0.6) {
+  playImpact(strength = 0.6, pan = 0) {
     if (this.muted || !this.ctx || !this.out) return;
-    this.playFilteredNoise('bandpass', 780, 1.1, 0.11, Math.min(0.24, 0.08 + strength * 0.14), 260);
+    this.playFilteredNoise('bandpass', 780, 1.1, 0.11, Math.min(0.24, 0.08 + strength * 0.14), 260, pan);
+  }
+
+  playPlayerHurt() {
+    if (this.muted || !this.ctx || !this.out) return;
+    const now = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(180, now);
+    o.frequency.exponentialRampToValueAtTime(62, now + 0.12);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    o.connect(g);
+    g.connect(this.out);
+    o.start(now);
+    o.stop(now + 0.15);
+    this.playFilteredNoise('lowpass', 620, 1.0, 0.08, 0.18, 180);
+  }
+
+  playDisconnect(pan = 0) {
+    if (this.muted || !this.ctx || !this.out) return;
+    const now = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(520, now);
+    o.frequency.exponentialRampToValueAtTime(140, now + 0.28);
+    g.gain.setValueAtTime(0.12, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    o.connect(g);
+    this.connectWithPan(g, pan);
+    o.start(now);
+    o.stop(now + 0.32);
+    this.playFilteredNoise('bandpass', 1100, 1.4, 0.22, 0.09, 260, pan);
   }
 
   playPickup(isGood = true) {
@@ -344,11 +378,11 @@ export class SoundEngine {
     osc.stop(now + 0.22);
   }
 
-  playGrappleFire() {
+  playGrappleFire(pan = 0) {
     if (this.muted || !this.ctx || !this.out) return;
     const now = this.ctx.currentTime;
     // Disparo neumático del gancho + silbido agudo del cable
-    this.playFilteredNoise('bandpass', 2400, 1.8, 0.18, 0.26, 720);
+    this.playFilteredNoise('bandpass', 2400, 1.8, 0.18, 0.26, 720, pan);
     const o = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     o.type = 'sawtooth';
@@ -358,7 +392,7 @@ export class SoundEngine {
     g.gain.setValueAtTime(0.11, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     o.connect(g);
-    g.connect(this.out);
+    this.connectWithPan(g, pan);
     o.start(now);
     o.stop(now + 0.2);
     // Clang metálico de anclaje breve
@@ -371,7 +405,7 @@ export class SoundEngine {
     cg.gain.setValueAtTime(0.14, now + 0.09);
     cg.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
     clang.connect(cg);
-    cg.connect(this.out);
+    this.connectWithPan(cg, pan);
     clang.start(now + 0.09);
     clang.stop(now + 0.24);
   }
@@ -388,13 +422,27 @@ export class SoundEngine {
     this.playFilteredNoise('bandpass', 1200, 1.0, 0.22, 0.1, 480);
   }
 
+  private connectWithPan(node: AudioNode, pan = 0) {
+    if (!this.ctx || !this.out) return;
+    const clamped = Math.max(-1, Math.min(1, pan));
+    if (typeof this.ctx.createStereoPanner === 'function' && Math.abs(clamped) > 0.02) {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = clamped;
+      node.connect(panner);
+      panner.connect(this.out);
+    } else {
+      node.connect(this.out);
+    }
+  }
+
   private playFilteredNoise(
     type: BiquadFilterType,
     startFreq: number,
     q: number,
     duration: number,
     volume: number,
-    endFreq?: number
+    endFreq?: number,
+    pan = 0
   ) {
     if (!this.ctx || !this.noiseBuf || !this.out) return;
     const now = this.ctx.currentTime;
@@ -412,7 +460,7 @@ export class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.out);
+    this.connectWithPan(gain, pan);
     // Offset aleatorio para evitar fase repetitiva en ráfagas rápidas
     const maxOffset = Math.max(0, this.noiseBuf.duration - duration - 0.05);
     src.start(now, Math.random() * maxOffset);

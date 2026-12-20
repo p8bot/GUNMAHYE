@@ -89,6 +89,7 @@ export interface AnimRig {
   setWeaponStyle: (style: 'rifle' | 'shotgun' | 'smg') => void;
   setColors: (colors: Partial<AnimRigColors>) => void;
   setHeadVisible: (visible: boolean) => void;
+  setOpacity: (alpha: number) => void;
   attachCustomGltf: (model: LoadedChibiGltf | null) => void;
   applyPose: (pose: AnimPose, dt: number) => void;
   dispose: () => void;
@@ -804,6 +805,8 @@ export function createAnimRig(
   let flashTimer = 0;
   let blinkTimer = 2.5;
   let blinkDur = 0;
+  let gltfStride = 0;
+  let currentAlpha = 1;
 
   return {
     root,
@@ -837,6 +840,25 @@ export function createAnimRig(
     },
     setHeadVisible(visible: boolean) {
       headPivot.visible = visible;
+    },
+    setOpacity(alpha: number) {
+      const a = Math.max(0.05, Math.min(1, alpha));
+      if (Math.abs(a - currentAlpha) < 0.01) return;
+      currentAlpha = a;
+      const transparent = a < 0.99;
+      root.traverse((obj) => {
+        if (obj === shadowQuad || obj === muzzleFlash) return;
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if ('opacity' in m) {
+            const mat = m as THREE.Material & { opacity: number; transparent: boolean };
+            mat.transparent = transparent;
+            mat.opacity = a;
+          }
+        }
+      });
     },
     attachCustomGltf(model: LoadedChibiGltf | null) {
       if (activeCustomGltf) {
@@ -892,13 +914,13 @@ export function createAnimRig(
       // 1. Tren inferior gira hacia la dirección real del movimiento (moveYaw)
       lowerBodyPivot.rotation.y = p.moveYaw;
 
-      // Si hay un modelo .glb/.gltf externo cargado, animamos el contenedor + mixer si existe
+      // Si hay un modelo .glb/.gltf externo cargado, animamos con retargeting de huesos o locomoción viva
       if (activeCustomGltf) {
+        if (p.grounded && p.speed > 0.35) {
+          gltfStride += dt * (4.5 + p.speed * 0.95);
+        }
         activeCustomGltf.setHitFlash(p.hitFlash);
-        if (activeCustomGltf.mixer) activeCustomGltf.mixer.update(dt);
-        customGltfSlot.position.set(p.pelvisShiftX, (p.pelvisY - 0.76) * 0.85, 0);
-        customGltfSlot.rotation.order = 'YXZ';
-        customGltfSlot.rotation.set(p.spineX * 0.75 + p.pelvisRollX, p.upperBodyYawOffset, p.spineZ + p.pelvisTiltZ);
+        activeCustomGltf.applyAnimPose(p, dt, gltfStride);
         shadowQuad.scale.setScalar(p.grounded ? 1.0 : 0.72);
         return;
       }

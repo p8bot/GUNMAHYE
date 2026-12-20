@@ -30,6 +30,7 @@ export interface BotShotEvent {
   from: THREE.Vector3;
   to: THREE.Vector3;
   hitPlayer: boolean;
+  damage: number;
 }
 
 const BOT_PALETTES: AnimRigColors[] = [
@@ -585,7 +586,10 @@ export class BotManager {
                 ? wallHit.point
                 : _muzzle.clone().addScaledVector(_shotDir, 36);
 
-            onBotShot({ from: _muzzle.clone(), to: toPt, hitPlayer });
+            const botDmg = hitPlayer
+              ? Math.round(THREE.MathUtils.lerp(16, 9, THREE.MathUtils.clamp(playerDist / 44, 0, 1)))
+              : 0;
+            onBotShot({ from: _muzzle.clone(), to: toPt, hitPlayer, damage: botDmg });
             if (b.shotsInMag >= 6) {
               b.reloadTimer = 1.45;
             }

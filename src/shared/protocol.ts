@@ -283,6 +283,10 @@ export interface PlayerNetState {
   isReloading?: boolean;
   isGrappling?: boolean;
   firePulse?: number;
+  spawnProtected?: boolean;
+  skinId?: string;
+  skinName?: string;
+  disconnecting?: boolean;
   vehicle: VehicleConfig;
 }
 
@@ -371,9 +375,46 @@ export type ClientMessage =
       firePulse?: number;
     }
   | { type: 'fire'; weapon: WeaponId | 'mine'; x: number; y: number; z: number; dx: number; dy: number; dz: number }
+  | {
+      type: 'pvp_hit';
+      targetId: string;
+      weaponId: 'rifle' | 'shotgun' | 'smg';
+      damage: number;
+      headshot: boolean;
+      ix: number;
+      iy: number;
+      iz: number;
+      fromX: number;
+      fromY: number;
+      fromZ: number;
+    }
   | { type: 'ram_hit'; targetId: string; isDrone: boolean; damage: number; ix: number; iy: number; iz: number }
   | { type: 'pickup_claim'; pickupId: string }
   | { type: 'request_respawn' }
+  | {
+      type: 'asset_announce';
+      assetKind: 'skin' | 'map';
+      assetId: string;
+      name: string;
+      totalBytes: number;
+      totalChunks: number;
+    }
+  | {
+      type: 'asset_request';
+      assetKind: 'skin' | 'map';
+      assetId: string;
+      ownerId?: string;
+      missingChunks?: number[];
+    }
+  | {
+      type: 'asset_chunk';
+      assetKind: 'skin' | 'map';
+      assetId: string;
+      chunkIndex: number;
+      totalChunks: number;
+      data: string; // base64 slice
+      targetId?: string;
+    }
   | { type: 'ping'; t: number };
 
 export type ServerMessage =
@@ -383,11 +424,38 @@ export type ServerMessage =
   | { type: 'room_error'; message: string }
   | { type: 'state_snapshot'; players: PlayerNetState[]; projectiles: ProjectileNetState[]; pickups: PickupNetState[]; drones: DroneNetState[]; serverTime: number }
   | { type: 'explosion'; x: number; y: number; z: number; radius: number; cause: string; ownerId: string }
-  | { type: 'damage_event'; targetId: string; attackerId: string; amount: number; isDrone: boolean; killed: boolean; ix: number; iy: number; iz: number }
+  | { type: 'damage_event'; targetId: string; attackerId: string; amount: number; isDrone: boolean; killed: boolean; headshot?: boolean; ix: number; iy: number; iz: number; fromX?: number; fromY?: number; fromZ?: number }
   | { type: 'pickup_event'; pickupId: string; playerId: string; pickupType: 'repair' | 'nitro' | 'overcharge' }
   | { type: 'kill_feed'; entry: KillFeedEntry }
   | { type: 'player_joined'; player: PlayerNetState }
-  | { type: 'player_left'; playerId: string }
+  | { type: 'player_left'; playerId: string; reason?: 'leave' | 'timeout' }
+  | { type: 'player_disconnecting'; playerId: string; graceSeconds: number }
+  | {
+      type: 'asset_announce';
+      assetKind: 'skin' | 'map';
+      assetId: string;
+      ownerId: string;
+      ownerName: string;
+      name: string;
+      totalBytes: number;
+      totalChunks: number;
+    }
+  | {
+      type: 'asset_request';
+      assetKind: 'skin' | 'map';
+      assetId: string;
+      requesterId: string;
+      missingChunks?: number[];
+    }
+  | {
+      type: 'asset_chunk';
+      assetKind: 'skin' | 'map';
+      assetId: string;
+      ownerId: string;
+      chunkIndex: number;
+      totalChunks: number;
+      data: string;
+    }
   | { type: 'pong'; t: number };
 
 export const ARENA_HALF_SIZE = 132;

@@ -23,9 +23,9 @@ export interface GrappleConfig {
 
 export const DEFAULT_GRAPPLE_CONFIG: GrappleConfig = {
   enabled: true,
-  cooldown: 6.0,
-  maxRange: 42,
-  pullSpeed: 31,
+  cooldown: 1.0,
+  maxRange: 72,
+  pullSpeed: 34,
 };
 
 export interface GrappleHudState {
@@ -164,13 +164,11 @@ export class GrappleAbility {
       hit.point.z - playerZ
     );
 
-    // Exigir rango útil (ni pegado en la cara ni fuera del máximo)
-    const tooClose = distFromPlayer < 3.2;
+    // Permitir anclarse a CUALQUIER superficie sólida, edificio, rampa, prop o terreno dentro de alcance
+    const tooClose = distFromPlayer < 2.2;
     const tooFar = distFromPlayer > this.config.maxRange;
-    // Evitar engancharse al suelo completamente plano a los pies
-    const flatFloor = hit.kind === 'ground' && hit.point.y < 0.2;
 
-    if (tooClose || tooFar || flatFloor) {
+    if (tooClose || tooFar) {
       this.probeValid = false;
       this.previewMesh.visible = false;
       return;

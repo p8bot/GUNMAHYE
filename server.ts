@@ -26,11 +26,16 @@ const TICK_RATE = 20;
 const DT = 1 / TICK_RATE;
 const ARENA_LIMIT = 128;
 
+const DISCONNECT_GRACE_MS = 5000;
+const SPAWN_PROTECT_MS = 1800;
+
 interface ServerPlayer extends PlayerNetState {
   socket: WebSocket;
   lastFireAt: number;
   lastMineAt: number;
   overchargeUntil: number;
+  spawnProtectedUntil: number;
+  disconnectTimer: NodeJS.Timeout | null;
 }
 
 interface ServerProjectile extends ProjectileNetState {
@@ -200,6 +205,13 @@ function sanitizeVehicle(raw?: Partial<VehicleConfig>): VehicleConfig {
       typeof raw?.underglowColor === 'string' && (raw.underglowColor === '' || /^#[0-9a-fA-F]{6}$/.test(raw.underglowColor))
         ? raw.underglowColor
         : DEFAULT_VEHICLE_CONFIG.underglowColor,
+    ninjaSuitColor: colorOk(raw?.ninjaSuitColor, DEFAULT_VEHICLE_CONFIG.ninjaSuitColor || '#46392e'),
+    ninjaBeltColor: colorOk(raw?.ninjaBeltColor, DEFAULT_VEHICLE_CONFIG.ninjaBeltColor || '#f07c24'),
+    ninjaSkinColor: colorOk(raw?.ninjaSkinColor, DEFAULT_VEHICLE_CONFIG.ninjaSkinColor || '#cf956f'),
+    ninjaBladeColor: colorOk(raw?.ninjaBladeColor, DEFAULT_VEHICLE_CONFIG.ninjaBladeColor || '#cbd5e1'),
+    ninjaHairColor: colorOk(raw?.ninjaHairColor, DEFAULT_VEHICLE_CONFIG.ninjaHairColor || '#c8c5bf'),
+    ninjaMaskColor: colorOk(raw?.ninjaMaskColor, DEFAULT_VEHICLE_CONFIG.ninjaMaskColor || '#2e3338'),
+    ninjaEyeColor: colorOk(raw?.ninjaEyeColor, DEFAULT_VEHICLE_CONFIG.ninjaEyeColor || '#2d96d6'),
   };
 }
 
@@ -242,6 +254,10 @@ function serializePlayer(p: ServerPlayer): PlayerNetState {
     isReloading: p.isReloading,
     isGrappling: p.isGrappling,
     firePulse: p.firePulse,
+    spawnProtected: Date.now() < p.spawnProtectedUntil,
+    skinId: p.skinId,
+    skinName: p.skinName,
+    disconnecting: p.disconnecting,
     vehicle: p.vehicle,
   };
 }
@@ -304,18 +320,38 @@ function pickSpawn(indexHint = 0) {
   return SPAWN_POINTS[idx];
 }
 
-function leaveCurrentRoom(playerId: string) {
+function leaveCurrentRoom(playerId: string, reason: 'leave' | 'timeout' = 'leave') {
   const code = clientRoom.get(playerId);
   if (!code) return;
   clientRoom.delete(playerId);
   const room = rooms.get(code);
   if (!room) return;
+  const existing = room.players.get(playerId);
+  if (existing?.disconnectTimer) {
+    clearTimeout(existing.disconnectTimer);
+    existing.disconnectTimer = null;
+  }
   room.players.delete(playerId);
-  broadcastRoom(room, { type: 'player_left', playerId });
+  broadcastRoom(room, { type: 'player_left', playerId, reason });
   if (room.players.size === 0 && !room.persistent) {
     rooms.delete(code);
   }
   broadcastRoomList();
+}
+
+function scheduleDisconnectCleanup(playerId: string) {
+  const code = clientRoom.get(playerId);
+  if (!code) return;
+  const room = rooms.get(code);
+  if (!room) return;
+  const player = room.players.get(playerId);
+  if (!player) return;
+  if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
+  player.disconnecting = true;
+  broadcastRoom(room, { type: 'player_disconnecting', playerId, graceSeconds: 5 }, playerId);
+  player.disconnectTimer = setTimeout(() => {
+    leaveCurrentRoom(playerId, 'timeout');
+  }, DISCONNECT_GRACE_MS);
 }
 
 function applyDamageToPlayer(
@@ -326,9 +362,14 @@ function applyDamageToPlayer(
   cause: string,
   ix: number,
   iy: number,
-  iz: number
+  iz: number,
+  headshot = false,
+  fromX?: number,
+  fromY?: number,
+  fromZ?: number
 ) {
   if (!target.alive) return;
+  if (attackerId !== target.id && Date.now() < target.spawnProtectedUntil) return;
   const dmg = Math.max(0, Math.min(180, amount));
   target.hp = Math.max(0, target.hp - dmg);
   const killed = target.hp <= 0;
@@ -340,14 +381,18 @@ function applyDamageToPlayer(
     amount: Math.round(dmg),
     isDrone: false,
     killed,
+    headshot,
     ix,
     iy,
     iz,
+    fromX,
+    fromY,
+    fromZ,
   });
 
   if (killed) {
     target.alive = false;
-    target.respawnTimer = 3.0;
+    target.respawnTimer = 2.5;
     target.deaths += 1;
     const attacker = room.players.get(attackerId);
     if (attacker && attacker.id !== target.id) {
@@ -454,6 +499,8 @@ function joinRoom(ws: WebSocket, playerId: string, room: ServerRoom, playerName:
     lastFireAt: 0,
     lastMineAt: 0,
     overchargeUntil: 0,
+    spawnProtectedUntil: Date.now() + SPAWN_PROTECT_MS,
+    disconnectTimer: null,
   };
 
   room.players.set(playerId, player);
@@ -543,6 +590,7 @@ function tickRooms() {
           p.vy = 0;
           p.vz = 0;
           p.speed = 0;
+          p.spawnProtectedUntil = now + SPAWN_PROTECT_MS;
         }
       }
     }
@@ -877,6 +925,95 @@ async function startServer() {
         return;
       }
 
+      if (msg.type === 'pvp_hit') {
+        if (!player.alive) return;
+        const target = room.players.get(msg.targetId);
+        if (!target || !target.alive || target.id === player.id) return;
+        // Validación básica de rango/cadencia y daño máximo permitido por arma FFA
+        const maxDmg = msg.weaponId === 'shotgun' ? 165 : msg.weaponId === 'rifle' ? 48 : 30;
+        const dmg = Math.max(1, Math.min(maxDmg, Number(msg.damage) || 0));
+        const cause = msg.weaponId === 'shotgun' ? 'ESCOPETA' : msg.weaponId === 'smg' ? 'SMG' : 'RIFLE';
+        applyDamageToPlayer(
+          room,
+          target,
+          player.id,
+          dmg,
+          cause,
+          Number(msg.ix) || 0,
+          Number(msg.iy) || 0,
+          Number(msg.iz) || 0,
+          Boolean(msg.headshot),
+          Number(msg.fromX) || player.x,
+          Number(msg.fromY) || player.y + 1.3,
+          Number(msg.fromZ) || player.z
+        );
+        return;
+      }
+
+      if (msg.type === 'asset_announce') {
+        const assetId = String(msg.assetId || '').slice(0, 64);
+        const name = String(msg.name || 'asset.glb').slice(0, 64);
+        if (!assetId) return;
+        if (msg.assetKind === 'skin') {
+          player.skinId = assetId;
+          player.skinName = name;
+        }
+        broadcastRoom(
+          room,
+          {
+            type: 'asset_announce',
+            assetKind: msg.assetKind === 'map' ? 'map' : 'skin',
+            assetId,
+            ownerId: player.id,
+            ownerName: player.name,
+            name,
+            totalBytes: Math.max(0, Math.min(20_000_000, Number(msg.totalBytes) || 0)),
+            totalChunks: Math.max(1, Math.min(2000, Number(msg.totalChunks) || 1)),
+          },
+          player.id
+        );
+        return;
+      }
+
+      if (msg.type === 'asset_request') {
+        const target = msg.ownerId ? room.players.get(msg.ownerId) : undefined;
+        const payload: ServerMessage = {
+          type: 'asset_request',
+          assetKind: msg.assetKind === 'map' ? 'map' : 'skin',
+          assetId: String(msg.assetId || '').slice(0, 64),
+          requesterId: player.id,
+          missingChunks: Array.isArray(msg.missingChunks) ? msg.missingChunks.slice(0, 64) : undefined,
+        };
+        if (target && target.socket.readyState === WebSocket.OPEN) {
+          sendJson(target.socket, payload);
+        } else {
+          broadcastRoom(room, payload, player.id);
+        }
+        return;
+      }
+
+      if (msg.type === 'asset_chunk') {
+        if (typeof msg.data !== 'string' || msg.data.length > 96_000) return;
+        const payload: ServerMessage = {
+          type: 'asset_chunk',
+          assetKind: msg.assetKind === 'map' ? 'map' : 'skin',
+          assetId: String(msg.assetId || '').slice(0, 64),
+          ownerId: player.id,
+          chunkIndex: Math.max(0, Number(msg.chunkIndex) || 0),
+          totalChunks: Math.max(1, Math.min(2000, Number(msg.totalChunks) || 1)),
+          data: msg.data,
+        };
+        if (msg.targetId) {
+          const target = room.players.get(msg.targetId);
+          if (target && target.socket.readyState === WebSocket.OPEN) {
+            sendJson(target.socket, payload);
+          }
+        } else {
+          broadcastRoom(room, payload, player.id);
+        }
+        return;
+      }
+
       if (msg.type === 'ram_hit') {
         if (!player.alive) return;
         const dmg = Math.max(0, Math.min(65, Number(msg.damage) || 0));
@@ -932,11 +1069,12 @@ async function startServer() {
         player.vz = 0;
         player.speed = 0;
         player.respawnTimer = 0;
+        player.spawnProtectedUntil = Date.now() + SPAWN_PROTECT_MS;
       }
     });
 
     ws.on('close', () => {
-      leaveCurrentRoom(playerId);
+      scheduleDisconnectCleanup(playerId);
       allSockets.delete(playerId);
     });
   });
