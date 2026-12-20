@@ -4,102 +4,43 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  DEFAULT_VEHICLE_CONFIG,
-  type GameModeId,
-  type KillFeedEntry,
-  type PlayerNetState,
-  type RoomSummary,
-  type ServerMessage,
-  type VehicleConfig,
-} from './shared/protocol';
-import { GameEngine, type DebugSettings, type HudSnapshot } from './game/engine/GameEngine';
-import { NetworkClient, getSavedServerUrl } from './game/network/NetworkClient';
-import { TitleScreen } from './components/TitleScreen';
-import { RoomLobbyModal } from './components/RoomLobbyModal';
-import { GarageModal } from './components/GarageModal';
-import { GameHUD } from './components/GameHUD';
+import { Pause, Skull } from 'lucide-react';
+import { DEFAULT_MOVEMENT_TUNING, type MovementTuning } from './game/core/movementController';
+import { PlaygroundEngine, type PlaygroundHudSnapshot } from './game/core/PlaygroundEngine';
+import { PLAYER_WEAPONS, WEAPON_ORDER, type PlayerWeaponId } from './game/core/weaponSystem';
+import { PauseMenuModal } from './components/PauseMenuModal';
+import { TuningPanel } from './components/TuningPanel';
 import { TouchControls } from './components/TouchControls';
 
-const STORAGE_VEHICLE_KEY = 'torque_bay_vehicle_v1';
-const STORAGE_NAME_KEY = 'torque_bay_name_v1';
-
-function loadSavedVehicle(): VehicleConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_VEHICLE_KEY);
-    if (!raw) return { ...DEFAULT_VEHICLE_CONFIG };
-    const parsed = JSON.parse(raw) as Partial<VehicleConfig>;
-    return { ...DEFAULT_VEHICLE_CONFIG, ...parsed };
-  } catch {
-    return { ...DEFAULT_VEHICLE_CONFIG };
-  }
-}
-
-function loadSavedName(): string {
-  try {
-    return localStorage.getItem(STORAGE_NAME_KEY) || `Piloto${Math.floor(10 + Math.random() * 89)}`;
-  } catch {
-    return 'Piloto';
-  }
-}
-
-const INITIAL_HUD: HudSnapshot = {
-  speedKmh: 0,
-  hp: 120,
-  maxHp: 120,
-  nitro: 100,
-  alive: true,
-  respawnTimer: 0,
-  weaponCdRatio: 0,
-  mineCdRatio: 0,
+const INITIAL_HUD: PlaygroundHudSnapshot = {
   fps: 60,
-  drawCalls: 0,
-  triangles: 0,
-  hitmarker: 0,
-  kills: 0,
-  deaths: 0,
-  score: 0,
-  radar: [],
-  boostActive: false,
-  // [PvP Móvil] Inicia SIEMPRE a pie con arma cargada
-  onFoot: true,
-  stance: 'stand',
+  state: 'idle',
+  speedMs: 0,
+  grounded: true,
   adsActive: false,
   slideCooldownRatio: 0,
-  ammo: 24,
-  magSize: 24,
+  hitmarker: 0,
+  hitmarkerKind: 'none',
+  weaponId: 'rifle',
+  ammo: PLAYER_WEAPONS.rifle.magSize,
+  magSize: PLAYER_WEAPONS.rifle.magSize,
   reloading: false,
-  reloadRatio: 1,
-  botHp: 100,
-  botAlive: true,
+  reloadRatio: 0,
+  kills: 0,
+  botCount: 2,
+  botBehavior: 'strafe',
+  showHitboxes: false,
+  paused: false,
 };
 
-type ScreenState = 'title' | 'playing' | 'garage' | 'paused';
-
 export default function App() {
-  const canvasHostRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<GameEngine | null>(null);
-  const netRef = useRef<NetworkClient | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<PlaygroundEngine | null>(null);
 
-  const [screen, setScreen] = useState<ScreenState>('title');
-  const [returnScreen, setReturnScreen] = useState<'title' | 'playing'>('title');
-  const [showRooms, setShowRooms] = useState(false);
-  const [roomError, setRoomError] = useState<string | null>(null);
-
-  const [playerName, setPlayerName] = useState<string>(loadSavedName);
-  const [vehicle, setVehicle] = useState<VehicleConfig>(loadSavedVehicle);
-  const [serverUrl, setServerUrl] = useState<string>(getSavedServerUrl);
-  const [connStatus, setConnStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
-  const [pingMs, setPingMs] = useState(0);
-  const [rooms, setRooms] = useState<RoomSummary[]>([]);
-  const [currentRoom, setCurrentRoom] = useState<RoomSummary | null>(null);
-  const [players, setPlayers] = useState<PlayerNetState[]>([]);
-  const [killFeed, setKillFeed] = useState<KillFeedEntry[]>([]);
-  const [localPlayerId, setLocalPlayerId] = useState('');
+  const [hud, setHud] = useState<PlaygroundHudSnapshot>(INITIAL_HUD);
+  const [tuning, setTuning] = useState<MovementTuning>(DEFAULT_MOVEMENT_TUNING);
+  const [shadows, setShadows] = useState(true);
   const [muted, setMuted] = useState(false);
-  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [contextLost, setContextLost] = useState(false);
-  // [PvP Móvil] Mostrar controles táctiles en móvil, APK horizontal o ventana estrecha
   const [isTouchMode, setIsTouchMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -108,11 +49,6 @@ export default function App() {
       window.matchMedia('(pointer: coarse)').matches ||
       window.innerWidth <= 920
     );
-  });
-  const [debugSettings, setDebugSettings] = useState<DebugSettings>({
-    dprScale: 1.0,
-    shadowsEnabled: true,
-    fogDistance: 245,
   });
 
   useEffect(() => {
@@ -128,174 +64,33 @@ export default function App() {
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  // Refs for latest profile inside socket callbacks without re-initializing WebGL
-  const playerNameRef = useRef(playerName);
-  const vehicleRef = useRef(vehicle);
-  playerNameRef.current = playerName;
-  vehicleRef.current = vehicle;
-
-  // Mount isolated Three.js engine & WebSocket client once
   useEffect(() => {
-    const host = canvasHostRef.current;
+    const host = hostRef.current;
     if (!host) return;
-
-    const engine = new GameEngine(
-      host,
-      vehicleRef.current,
-      (snap) => setHud(snap),
-      () => setContextLost(true)
-    );
+    const engine = new PlaygroundEngine(host, (snap) => setHud(snap));
     engineRef.current = engine;
-    setDebugSettings(engine.getDebugSettings());
-
-    const net = new NetworkClient(
-      (msg: ServerMessage) => {
-        engine.handleServerMessage(msg);
-
-        if (msg.type === 'welcome') {
-          setLocalPlayerId(msg.playerId);
-          setRooms(msg.rooms);
-        } else if (msg.type === 'room_list') {
-          setRooms(msg.rooms);
-        } else if (msg.type === 'room_error') {
-          setRoomError(msg.message);
-        } else if (msg.type === 'joined_room') {
-          setRoomError(null);
-          setCurrentRoom(msg.room);
-          setPlayers(msg.players);
-          setKillFeed(msg.killFeed);
-          setShowRooms(false);
-          setScreen('playing');
-          engine.setLocalProfile(playerNameRef.current, vehicleRef.current);
-          engine.setViewMode('playing');
-        } else if (msg.type === 'state_snapshot') {
-          setPlayers(msg.players);
-        } else if (msg.type === 'kill_feed') {
-          setKillFeed((prev) => [msg.entry, ...prev].slice(0, 6));
-        }
-      },
-      (status, ping) => {
-        setConnStatus(status);
-        setPingMs(ping);
-      }
-    );
-    netRef.current = net;
-    engine.attachNetwork(net);
-
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowRooms(false);
-        setScreen((cur) => {
-          if (cur === 'playing') {
-            engine.setViewMode('title');
-            return 'paused';
-          }
-          if (cur === 'paused') {
-            engine.setViewMode('playing');
-            return 'playing';
-          }
-          return cur;
-        });
-      }
-    };
-    window.addEventListener('keydown', onEsc);
-
     return () => {
-      window.removeEventListener('keydown', onEsc);
-      net.dispose();
       engine.dispose();
-      netRef.current = null;
       engineRef.current = null;
     };
   }, []);
 
-  const handleNameChange = useCallback((next: string) => {
-    setPlayerName(next);
-    try {
-      localStorage.setItem(STORAGE_NAME_KEY, next);
-    } catch {
-      // ignore
-    }
-    engineRef.current?.setLocalProfile(next, vehicleRef.current);
-  }, []);
-
-  const handleVehicleChange = useCallback((next: VehicleConfig) => {
-    setVehicle(next);
-    try {
-      localStorage.setItem(STORAGE_VEHICLE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-    engineRef.current?.setLocalProfile(playerNameRef.current, next);
-  }, []);
-
-  const handleQuickPlay = useCallback(() => {
-    const net = netRef.current;
-    engineRef.current?.sound.unlock();
-    if (net && connStatus === 'connected') {
-      const targetCode = rooms[0]?.code || 'SOL01';
-      net.send({
-        type: 'join_room',
-        code: targetCode,
-        playerName: playerNameRef.current,
-        vehicle: vehicleRef.current,
-      });
-      return;
-    }
-    // Modo local inmediato (APK / sin servidor LAN): entra directo al 1v1 contra VEX [BOT]
-    setRoomError(null);
-    setCurrentRoom(null);
-    setPlayers([]);
-    setKillFeed([]);
-    setShowRooms(false);
-    setScreen('playing');
-    engineRef.current?.setLocalProfile(playerNameRef.current, vehicleRef.current);
-    engineRef.current?.setViewMode('playing');
-    engineRef.current?.triggerRespawn();
-  }, [rooms, connStatus]);
-
-  const handleCreateRoom = useCallback((name: string, mode: GameModeId, maxPlayers: number) => {
-    engineRef.current?.sound.unlock();
-    netRef.current?.send({
-      type: 'create_room',
-      name,
-      mode,
-      maxPlayers,
-      playerName: playerNameRef.current,
-      vehicle: vehicleRef.current,
+  const handleTuningChange = useCallback((partial: Partial<MovementTuning>) => {
+    setTuning((prev) => {
+      const next = { ...prev, ...partial };
+      engineRef.current?.setTuning(partial);
+      return next;
     });
   }, []);
 
-  const handleJoinRoom = useCallback((code: string) => {
-    engineRef.current?.sound.unlock();
-    netRef.current?.send({
-      type: 'join_room',
-      code,
-      playerName: playerNameRef.current,
-      vehicle: vehicleRef.current,
-    });
+  const handleShadowsChange = useCallback((enabled: boolean) => {
+    setShadows(enabled);
+    engineRef.current?.setShadows(enabled);
   }, []);
 
-  const handleLeaveRoom = useCallback(() => {
-    netRef.current?.send({ type: 'leave_room' });
-    setCurrentRoom(null);
-    setPlayers([]);
-    setKillFeed([]);
-    setScreen('title');
-    engineRef.current?.setViewMode('title');
+  const handleSelectWeapon = useCallback((id: PlayerWeaponId) => {
+    engineRef.current?.selectWeapon(id);
   }, []);
-
-  const handleOpenGarage = useCallback(() => {
-    setReturnScreen(currentRoom ? 'playing' : 'title');
-    setScreen('garage');
-    engineRef.current?.setViewMode('garage');
-  }, [currentRoom]);
-
-  const handleCloseGarage = useCallback(() => {
-    const target = returnScreen === 'playing' && currentRoom ? 'playing' : 'title';
-    setScreen(target);
-    engineRef.current?.setViewMode(target);
-  }, [returnScreen, currentRoom]);
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -305,167 +100,163 @@ export default function App() {
     });
   }, []);
 
-  const handleDebugChange = useCallback((partial: Partial<DebugSettings>) => {
-    setDebugSettings((prev) => ({ ...prev, ...partial }));
-    engineRef.current?.setDebugSettings(partial);
-  }, []);
-
-  const handleServerUrlSave = useCallback((url: string) => {
-    setServerUrl(url);
-    setRoomError(null);
-    netRef.current?.setServerUrl(url);
-  }, []);
+  const hitmarkerColor =
+    hud.hitmarkerKind === 'kill'
+      ? 'text-rose-400'
+      : hud.hitmarkerKind === 'head'
+        ? 'text-yellow-300'
+        : 'text-[#ff6a1a]';
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#0e1522]">
-      {/* Isolated WebGL Canvas Container */}
-      <div ref={canvasHostRef} className="fixed inset-0 h-full w-full" />
+      {/* Canvas WebGL limpio a pantalla completa */}
+      <div ref={hostRef} className="fixed inset-0 h-full w-full" />
 
-      {contextLost && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b1220] p-6 text-center">
-          <div className="max-w-sm space-y-3 rounded-xl border border-white/15 bg-[#121d33] p-6">
-            <h2 className="font-display text-lg font-bold text-white">Contexto WebGL perdido</h2>
-            <p className="text-xs text-slate-300">
-              Tu GPU reinició el renderizador. Recarga la página para volver a la arena.
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="rounded-lg bg-[#ff6a1a] px-4 py-2 text-xs font-bold text-white"
-            >
-              Recargar
-            </button>
-          </div>
+      {/* Botón compacto de Pausa + Kills / Bots arriba a la izquierda */}
+      <div className="pointer-events-auto fixed left-3 top-3 z-30 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => engineRef.current?.togglePause()}
+          className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/88 px-2.5 text-xs font-semibold text-white hover:bg-[#16263f]"
+        >
+          <Pause className="h-3.5 w-3.5 text-[#ff6a1a]" />
+          <span className="hidden sm:inline">Pausa</span>
+        </button>
+
+        <div className="flex h-8 items-center gap-2 rounded-lg border border-white/15 bg-[#0c1524]/82 px-2.5 text-[11px] text-slate-200">
+          <span className="flex items-center gap-1 font-mono-tabular font-bold text-amber-300">
+            <Skull className="h-3 w-3" />
+            {hud.kills}
+          </span>
+          <span className="hidden text-white/20 sm:inline">·</span>
+          <span className="hidden font-mono-tabular text-slate-300 sm:inline">{hud.botCount} bots</span>
         </div>
-      )}
+      </div>
 
-      {/* Title Screen */}
-      {screen === 'title' && (
-        <TitleScreen
-          playerName={playerName}
-          onNameChange={handleNameChange}
-          vehicle={vehicle}
-          connStatus={connStatus}
-          roomCount={rooms.length}
-          muted={muted}
-          onToggleMute={handleToggleMute}
-          onQuickPlay={handleQuickPlay}
-          onOpenRooms={() => {
-            setRoomError(null);
-            netRef.current?.send({ type: 'list_rooms' });
-            setShowRooms(true);
+      {/* Mira minimalista siempre centrada + hitmarker diferenciado (cuerpo / cabeza / kill) */}
+      <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
+        <div
+          className="relative flex items-center justify-center transition-transform duration-75"
+          style={{
+            width: hud.weaponId === 'shotgun' ? (hud.adsActive ? 28 : 40) : hud.adsActive ? 18 : 28,
+            height: hud.weaponId === 'shotgun' ? (hud.adsActive ? 28 : 40) : hud.adsActive ? 18 : 28,
           }}
-          onOpenGarage={handleOpenGarage}
-        />
-      )}
-
-      {/* Live 3D Garage */}
-      {screen === 'garage' && (
-        <GarageModal
-          config={vehicle}
-          onChange={handleVehicleChange}
-          onClose={handleCloseGarage}
-        />
-      )}
-
-      {/* Playing HUD */}
-      {screen === 'playing' && (
-        <>
-          <GameHUD
-            hud={hud}
-            isTouchMode={isTouchMode}
-            room={currentRoom}
-            players={players}
-            localPlayerId={localPlayerId}
-            pingMs={pingMs}
-            killFeed={killFeed}
-            muted={muted}
-            debugSettings={debugSettings}
-            onDebugChange={handleDebugChange}
-            onToggleMute={handleToggleMute}
-            onOpenRooms={() => {
-              setRoomError(null);
-              netRef.current?.send({ type: 'list_rooms' });
-              setShowRooms(true);
-            }}
-            onLeaveRoom={handleLeaveRoom}
-            onRespawn={() => engineRef.current?.triggerRespawn()}
-            onOpenPause={() => {
-              engineRef.current?.setViewMode('title');
-              setScreen('paused');
-            }}
-            onToggleOnFoot={() => engineRef.current?.toggleOnFoot()}
+        >
+          <span
+            className={`absolute left-1/2 top-0 h-1.5 w-[2px] -translate-x-1/2 rounded-full ${
+              hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
+            }`}
           />
-          {/* [PvP Móvil] Joystick analógico 360° + giro libre derecho + botones separados */}
-          <TouchControls
-            visible={isTouchMode}
-            adsActive={hud.adsActive}
-            slideCooldownRatio={hud.slideCooldownRatio}
-            ammo={hud.ammo}
-            magSize={hud.magSize}
-            reloading={hud.reloading}
-            onTouchChange={(partial) => engineRef.current?.setTouchInput(partial)}
-            onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
-            onToggleAds={() => engineRef.current?.toggleAds()}
-            onSlide={() => engineRef.current?.triggerSlide()}
-            onJump={() => engineRef.current?.triggerJump()}
-            onReload={() => engineRef.current?.triggerReload()}
+          <span
+            className={`absolute bottom-0 left-1/2 h-1.5 w-[2px] -translate-x-1/2 rounded-full ${
+              hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
+            }`}
           />
-        </>
-      )}
-
-      {/* Pause Modal */}
-      {screen === 'paused' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060b14]/65 p-4">
-          <div className="w-full max-w-xs space-y-4 rounded-xl border border-white/15 bg-[#0e1728] p-6 text-center shadow-2xl">
-            <h2 className="font-display text-2xl font-bold tracking-wide text-white">Pausa</h2>
-            <div className="text-xs text-slate-400">
-              {currentRoom?.name} · {currentRoom?.code}
-            </div>
-            <div className="space-y-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setScreen('playing');
-                  engineRef.current?.setViewMode('playing');
-                }}
-                className="w-full rounded-lg bg-[#ff6a1a] py-2.5 text-sm font-bold text-white transition hover:bg-[#ff7d38]"
-              >
-                Reanudar
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenGarage}
-                className="w-full rounded-lg border border-white/15 bg-white/5 py-2.5 text-sm font-semibold text-white transition hover:bg-white/10"
-              >
-                Garaje
-              </button>
-              <button
-                type="button"
-                onClick={handleLeaveRoom}
-                className="w-full rounded-lg border border-white/15 bg-transparent py-2.5 text-sm font-semibold text-slate-300 transition hover:bg-red-600/20 hover:text-red-200"
-              >
-                Salir de la Sala
-              </button>
-            </div>
-          </div>
+          <span
+            className={`absolute left-0 top-1/2 h-[2px] w-1.5 -translate-y-1/2 rounded-full ${
+              hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
+            }`}
+          />
+          <span
+            className={`absolute right-0 top-1/2 h-[2px] w-1.5 -translate-y-1/2 rounded-full ${
+              hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
+            }`}
+          />
+          <span className={`h-1 w-1 rounded-full ${hud.adsActive ? 'bg-sky-300' : 'bg-white/90'}`} />
+          {hud.hitmarker > 0 && (
+            <svg viewBox="0 0 24 24" className={`absolute h-7 w-7 ${hitmarkerColor}`}>
+              <path
+                d="M4 4l5 5M20 4l-5 5M4 20l5-5M20 20l-5-5"
+                stroke="currentColor"
+                strokeWidth={hud.hitmarkerKind === 'kill' ? '2.8' : '2.3'}
+                strokeLinecap="round"
+              />
+            </svg>
+          )}
         </div>
-      )}
+      </div>
 
-      {/* LAN Room Lobby Modal */}
-      {showRooms && (
-        <RoomLobbyModal
-          rooms={rooms}
-          currentRoomCode={currentRoom?.code ?? null}
-          errorMessage={roomError}
-          serverUrl={serverUrl}
-          connStatus={connStatus}
-          onServerUrlSave={handleServerUrlSave}
-          onRefresh={() => netRef.current?.send({ type: 'list_rooms' })}
-          onCreate={handleCreateRoom}
-          onJoin={handleJoinRoom}
-          onClose={() => setShowRooms(false)}
-        />
+      {/* Selector rápido de armas + munición discreta (arriba-centro para no tapar controles táctiles) */}
+      <div className="pointer-events-auto fixed left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-xl border border-white/15 bg-[#0c1524]/84 p-1 sm:gap-1">
+        {WEAPON_ORDER.map((id) => {
+          const spec = PLAYER_WEAPONS[id];
+          const active = hud.weaponId === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => handleSelectWeapon(id)}
+              className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-[9px] font-bold transition sm:px-2 sm:text-[10px] ${
+                active ? 'bg-[#ff6a1a] text-white' : 'text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              {!isTouchMode && <span className="opacity-70">{spec.keyHint}</span>}
+              <span>{spec.shortLabel}</span>
+            </button>
+          );
+        })}
+        <span className="mx-1 h-4 w-[1px] bg-white/15" />
+        <div className="flex min-w-[44px] flex-col items-end pr-1 text-[10px] leading-none">
+          <span className={`font-mono-tabular font-bold ${hud.reloading ? 'text-amber-300' : 'text-white'}`}>
+            {hud.reloading ? 'REC' : `${hud.ammo}/${hud.magSize}`}
+          </span>
+          {hud.reloading && (
+            <span className="mt-0.5 block h-1 w-9 overflow-hidden rounded-full bg-white/15">
+              <span
+                className="block h-full bg-amber-300"
+                style={{ width: `${Math.round(hud.reloadRatio * 100)}%` }}
+              />
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Panel pequeño de tuning en vivo */}
+      <TuningPanel
+        hud={hud}
+        tuning={tuning}
+        shadows={shadows}
+        onTuningChange={handleTuningChange}
+        onShadowsChange={handleShadowsChange}
+        onTestHit={() => engineRef.current?.triggerHitTest()}
+        onResetPos={() => engineRef.current?.resetPosition()}
+      />
+
+      {/* Controles táctiles limpios (ocultos mientras el Menú de Pausa está abierto) */}
+      <TouchControls
+        visible={isTouchMode && !hud.paused}
+        adsActive={hud.adsActive}
+        reloading={hud.reloading}
+        slideCooldownRatio={hud.slideCooldownRatio}
+        onTouchChange={(p) => engineRef.current?.setTouchInput(p)}
+        onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
+        onToggleAds={() => engineRef.current?.toggleAds()}
+        onSlide={() => engineRef.current?.triggerSlide()}
+        onJump={() => engineRef.current?.triggerJump()}
+        onReload={() => engineRef.current?.triggerReload()}
+      />
+
+      {/* Menú de Pausa con gestión en vivo de Bots de Práctica (roomConfig) */}
+      <PauseMenuModal
+        open={hud.paused}
+        hud={hud}
+        muted={muted}
+        onResume={() => engineRef.current?.setPaused(false)}
+        onAddBot={() => engineRef.current?.addBot()}
+        onRemoveBot={() => engineRef.current?.removeBot()}
+        onSetBehavior={(b) => engineRef.current?.setBotBehavior(b)}
+        onResetBots={() => engineRef.current?.resetBots()}
+        onHealBots={() => engineRef.current?.healBots()}
+        onToggleHitboxes={(show) => engineRef.current?.setShowBotHitboxes(show)}
+        onToggleMute={handleToggleMute}
+        onResetPos={() => engineRef.current?.resetPosition()}
+      />
+
+      {/* Leyenda mínima solo en escritorio */}
+      {!isTouchMode && !hud.paused && (
+        <div className="pointer-events-none fixed bottom-3 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-white/10 bg-[#0c1524]/70 px-3 py-1 text-[10px] font-medium tracking-wide text-slate-200">
+          WASD Mover · Shift Sprint · C Slide · Space Salto · 1/2/3 Armas · Click / F Disparo · Q / Clic Der ADS · R Recargar · Esc Pausa
+        </div>
       )}
     </div>
   );

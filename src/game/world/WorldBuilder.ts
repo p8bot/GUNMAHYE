@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { ARENA_HALF_SIZE } from '../../shared/protocol';
 import type { ProceduralTexturePack } from '../textures/ProceduralTextures';
-import { BOOST_PADS, BUILDINGS, RAMPS } from './MapLayout';
+import { BARRIERS, BOOST_PADS, BUILDINGS, COVER_CRATES, RAMPS } from './MapLayout';
 
 export interface WorldRefs {
   root: THREE.Group;
@@ -593,17 +593,7 @@ export function buildWorld(textures: ProceduralTexturePack): WorldRefs {
   root.add(bollards);
   disposables.push(bollardGeo, bollardMat);
 
-  // 11d. Instanced Jersey Barriers along outer corners
-  const barrierCoords: Array<[number, number, number]> = [
-    [28, -28, Math.PI / 4],
-    [-28, -28, -Math.PI / 4],
-    [28, 28, -Math.PI / 4],
-    [-28, 28, Math.PI / 4],
-    [22, -64, 0],
-    [-22, 64, 0],
-    [64, 22, Math.PI / 2],
-    [-64, -22, Math.PI / 2],
-  ];
+  // 11d. Instanced Jersey Barriers driven by shared BARRIERS collider defs
   const barShape = new THREE.Shape();
   barShape.moveTo(-0.48, 0);
   barShape.lineTo(0.48, 0);
@@ -619,13 +609,13 @@ export function buildWorld(textures: ProceduralTexturePack): WorldRefs {
   });
   barGeo.translate(0, 0, -2.5);
   const barMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, metalness: 0.05 });
-  const barriers = new THREE.InstancedMesh(barGeo, barMat, barrierCoords.length);
+  const barriers = new THREE.InstancedMesh(barGeo, barMat, BARRIERS.length);
   barriers.castShadow = true;
   barriers.receiveShadow = true;
-  for (let i = 0; i < barrierCoords.length; i++) {
-    const [bx, bz, brot] = barrierCoords[i];
-    dummy.position.set(bx, 0, bz);
-    dummy.rotation.set(0, brot, 0);
+  for (let i = 0; i < BARRIERS.length; i++) {
+    const b = BARRIERS[i];
+    dummy.position.set(b.x, 0, b.z);
+    dummy.rotation.set(0, b.rotY, 0);
     dummy.scale.setScalar(1);
     dummy.updateMatrix();
     barriers.setMatrixAt(i, dummy.matrix);
@@ -637,6 +627,38 @@ export function buildWorld(textures: ProceduralTexturePack): WorldRefs {
   barriers.computeBoundingSphere();
   root.add(barriers);
   disposables.push(barGeo, barMat);
+
+  // 11e. Tactical Cover Walls & Crates (exact match to COVER_CRATES in WORLD_COLLIDERS)
+  const coverTrimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65, metalness: 0.25 });
+  const coverAccentMat = new THREE.MeshStandardMaterial({ color: 0xff6a1a, roughness: 0.5, metalness: 0.22 });
+  for (const cov of COVER_CRATES) {
+    const cg = new THREE.Group();
+    cg.position.set(cov.x, 0, cov.z);
+    cg.rotation.y = cov.rotY;
+
+    const bodyGeo = new THREE.BoxGeometry(cov.w, cov.h, cov.d);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: cov.tint, roughness: 0.72, metalness: 0.14 });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    body.position.y = cov.h * 0.5;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    cg.add(body);
+
+    const baseGeo = new THREE.BoxGeometry(cov.w + 0.12, 0.22, cov.d + 0.12);
+    const base = new THREE.Mesh(baseGeo, coverTrimMat);
+    base.position.y = 0.11;
+    base.receiveShadow = true;
+    cg.add(base);
+
+    const capGeo = new THREE.BoxGeometry(cov.w + 0.08, 0.11, cov.d + 0.08);
+    const cap = new THREE.Mesh(capGeo, cov.tint === 0xe68b3e ? coverTrimMat : coverAccentMat);
+    cap.position.y = cov.h - 0.04;
+    cg.add(cap);
+
+    root.add(cg);
+    disposables.push(bodyGeo, bodyMat, baseGeo, capGeo);
+  }
+  disposables.push(coverTrimMat, coverAccentMat);
 
   return {
     root,

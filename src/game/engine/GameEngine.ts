@@ -14,7 +14,7 @@ import {
 } from '../../shared/protocol';
 import { SoundEngine } from '../audio/SoundEngine';
 import { ParticlePool } from '../effects/ParticlePool';
-import type { NetworkClient } from '../network/NetworkClient';
+import type { ClientMessage } from '../../shared/protocol';
 import { createProceduralTextures, type ProceduralTexturePack } from '../textures/ProceduralTextures';
 import { createVehicleRig, type VehicleRig } from '../vehicles/VehicleFactory';
 import { createPilotRig, type PilotRig, type PilotStance } from '../pilot/PilotFactory';
@@ -189,7 +189,7 @@ function detectSoftwareGl(): boolean {
 }
 
 function vehicleKey(c: VehicleConfig): string {
-  return `${c.chassis}|${c.paintColor}|${c.accentColor}|${c.finish}|${c.spoiler}|${c.weapon}|${c.wheels}|${c.underglowColor}`;
+  return `${c.chassis}|${c.paintColor}|${c.accentColor}|${c.finish}|${c.spoiler}|${c.weapon}|${c.wheels}|${c.underglowColor}|${c.ninjaSuitColor ?? ''}|${c.ninjaBeltColor ?? ''}|${c.ninjaSkinColor ?? ''}|${c.ninjaBladeColor ?? ''}`;
 }
 
 function dampAngle(current: number, target: number, lambda: number, dt: number): number {
@@ -222,7 +222,7 @@ export class GameEngine {
 
   // View & networking
   private viewMode: EngineViewMode = 'title';
-  private net: NetworkClient | null = null;
+  private net: { send: (msg: ClientMessage) => void } | null = null;
   private localPlayerId = '';
   private onHudUpdate: (snap: HudSnapshot) => void;
   private onContextLost?: () => void;
@@ -317,8 +317,9 @@ export class GameEngine {
 
   // Camera state
   private titleAngle = 0.5;
-  private garageAngle = 0.65;
-  private garagePitch = 0.24;
+  private garageAngle = 0.35;
+  private garagePitch = 0.16;
+  private garageFocus: 'ninja' | 'vehicle' = 'ninja';
   private isDraggingGarage = false;
   private lastPointerX = 0;
 
@@ -479,11 +480,15 @@ export class GameEngine {
     // [PvP Móvil] Geometría compartida de trazadoras rápidas
     this.tracerGeo = new THREE.BoxGeometry(0.065, 0.065, 1.0);
 
-    // [PvP Móvil] Bot humanoide 1v1 activo frente al jugador
+    // [PvP Móvil] Bot humanoide 1v1 activo frente al jugador (clan rival carmesí y oro)
     const botCfg: VehicleConfig = {
       ...DEFAULT_VEHICLE_CONFIG,
       paintColor: '#ef4444',
       accentColor: '#fbbf24',
+      ninjaSuitColor: '#b91c1c',
+      ninjaBeltColor: '#eab308',
+      ninjaSkinColor: '#ffd1b3',
+      ninjaBladeColor: '#fbbf24',
     };
     const botRig = createPilotRig(botCfg, this.textures.contactShadow, true);
     botRig.root.position.set(0, 0, 10);
@@ -546,7 +551,7 @@ export class GameEngine {
     this.scheduleNextFrame();
   }
 
-  attachNetwork(net: NetworkClient) {
+  attachNetwork(net: { send: (msg: ClientMessage) => void } | null) {
     this.net = net;
   }
 
@@ -572,11 +577,37 @@ export class GameEngine {
       this.mouseAdsHeld = false;
       this.sound.updateEngine(0, false, false);
       if (mode === 'garage') {
-        // Mostrar siempre el vehículo centrado en el garaje
+        if (this.garageFocus === 'ninja') {
+          this.localPilot.root.position.set(this.px, this.py, this.pz);
+          this.localPilot.root.rotation.set(0, this.yaw, 0);
+          this.localPilot.root.visible = true;
+          this.localRig.root.visible = false;
+        } else {
+          this.localRig.root.position.set(this.px, this.py, this.pz);
+          this.localRig.root.rotation.set(0, this.yaw, 0);
+          this.localRig.root.visible = true;
+          this.localPilot.root.visible = false;
+        }
+      }
+    }
+  }
+
+  // [Ninja] Alterna el enfoque del Garaje entre el personaje ninja y el vehículo
+  setGarageFocus(focus: 'ninja' | 'vehicle') {
+    this.garageFocus = focus;
+    if (this.viewMode === 'garage') {
+      if (focus === 'ninja') {
+        this.localPilot.root.position.set(this.px, this.py, this.pz);
+        this.localPilot.root.rotation.set(0, this.yaw, 0);
+        this.localPilot.root.visible = true;
+        this.localRig.root.visible = false;
+        this.garageAngle = 0.25;
+      } else {
         this.localRig.root.position.set(this.px, this.py, this.pz);
         this.localRig.root.rotation.set(0, this.yaw, 0);
         this.localRig.root.visible = true;
         this.localPilot.root.visible = false;
+        this.garageAngle = 0.65;
       }
     }
   }
@@ -598,7 +629,7 @@ export class GameEngine {
     if (this.viewMode !== 'playing' || !this.alive) return;
     if (this.reloadTimer > 0 || this.ammo >= this.magSize) return;
     this.reloadTimer = this.reloadDuration;
-    this.sound.playImpact(0.18);
+    this.sound.playReload();
   }
 
   // [PvP Feel] Acciones públicas invocables por teclado o HUD/táctil
@@ -770,7 +801,7 @@ export class GameEngine {
     if (msg.type === 'damage_event') {
       if (msg.attackerId === this.localPlayerId) {
         this.hitmarker = msg.killed ? 0.42 : 0.22;
-        if (msg.killed) this.sound.playPickup(true);
+        this.sound.playHitmarker(msg.killed);
       }
       if (msg.isDrone) {
         const dr = this.drones.get(msg.targetId);
@@ -1234,7 +1265,7 @@ export class GameEngine {
     const trace = this.traceShot(this.camera.position, camDir, 95);
     const hitPoint = this.camera.position.clone().addScaledVector(camDir, trace.dist);
 
-    this.sound.playShot(this.localConfig.weapon);
+    this.sound.playShot(this.onFoot ? 'autocannon' : this.localConfig.weapon);
     this.particles.spawnSparks(_v1.x, _v1.y, _v1.z, 4, 0xfef08a);
     this.spawnTracer(_v1, hitPoint, this.adsBlend > 0.5 ? 0x7dd3fc : 0xfef08a, 0.1);
 
@@ -1245,7 +1276,7 @@ export class GameEngine {
       this.bot.hitFlash = 1.0;
       this.hitmarker = this.bot.hp <= 0 ? 0.42 : 0.2;
       this.particles.spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, headshot ? 12 : 8, headshot ? 0xff4500 : 0xfbbf24);
-      this.sound.playImpact(headshot ? 0.85 : 0.42);
+      this.sound.playHitmarker(headshot);
       if (this.bot.hp <= 0) {
         this.bot.alive = false;
         this.bot.respawnTimer = 2.6;
@@ -1309,7 +1340,7 @@ export class GameEngine {
     this.slideTimer = this.onFoot ? 0.54 : 0.42;
     this.slideCooldown = this.slideCooldownMax;
     this.stance = 'slide';
-    this.sound.playImpact(0.32);
+    this.sound.playSlide();
     this.particles.spawnSmoke(this.px, this.py + 0.18, this.pz, 0.6, 0xdbe4ee);
   }
 
@@ -1430,7 +1461,7 @@ export class GameEngine {
         this.vy = this.onFoot ? 12.6 : 11.2;
         this.airPeakY = this.py;
         this.squashY = 1.1; // leve estiramiento al despegar
-        this.sound.playPickup(true);
+        this.sound.playJump();
       }
     }
 
@@ -2107,6 +2138,7 @@ export class GameEngine {
       b.rig.muzzlePoint.getWorldPosition(_v1);
       b.rig.triggerMuzzleFlash();
       b.weaponKick = 0.85;
+      this.sound.playDistantShot(dist);
 
       const miss = (Math.random() - 0.5) * (this.stance === 'slide' ? 2.6 : 1.55);
       const targetPt = _v2.set(this.px + miss, this.py + (this.stance === 'slide' ? 0.85 : 1.25), this.pz + miss * 0.8);
@@ -2163,20 +2195,39 @@ export class GameEngine {
     }
 
     if (this.viewMode === 'garage') {
-      if (!this.isDraggingGarage) this.garageAngle += dt * 0.32;
-      const dist = 7.4;
-      const cy = this.py + 1.15 + Math.sin(this.garagePitch) * dist;
+      if (!this.isDraggingGarage) this.garageAngle += dt * 0.35;
+      const isNinja = this.garageFocus === 'ninja';
+      const dist = isNinja ? 3.9 : 7.4;
+      const lookY = this.py + (isNinja ? 1.05 : 1.15);
+      const cy = lookY + Math.sin(this.garagePitch) * dist;
+      const baseAngle = isNinja ? this.yaw + this.garageAngle : this.garageAngle;
+      if (isNinja) {
+        this.localPilot.animate({
+          dt,
+          speed: 0,
+          grounded: true,
+          vy: 0,
+          stance: 'stand',
+          adsBlend: 0,
+          weaponKick: 0,
+          jumpAnticipation: 0,
+          landingFlex: 0,
+          strafeRatio: 0,
+          hitFlash: 0,
+          reloadBlend: 0,
+        });
+      }
       _camDesired.set(
-        this.px + Math.sin(this.garageAngle) * Math.cos(this.garagePitch) * dist,
+        this.px + Math.sin(baseAngle) * Math.cos(this.garagePitch) * dist,
         cy,
-        this.pz + Math.cos(this.garageAngle) * Math.cos(this.garagePitch) * dist
+        this.pz + Math.cos(baseAngle) * Math.cos(this.garagePitch) * dist
       );
       this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, 7, dt);
       this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, 7, dt);
       this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, 7, dt);
-      _camTarget.set(this.px, this.py + 1.15, this.pz);
+      _camTarget.set(this.px, lookY, this.pz);
       this.camera.lookAt(_camTarget);
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 48, 6, dt);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, isNinja ? 44 : 48, 6, dt);
       this.camera.updateProjectionMatrix();
       return;
     }

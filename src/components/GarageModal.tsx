@@ -3,6 +3,10 @@ import { Check, X } from 'lucide-react';
 import {
   ACCENT_SWATCHES,
   CHASSIS_CATALOG,
+  NINJA_BELT_SWATCHES,
+  NINJA_BLADE_SWATCHES,
+  NINJA_SKIN_SWATCHES,
+  NINJA_SUIT_SWATCHES,
   PAINT_SWATCHES,
   UNDERGLOW_SWATCHES,
   WEAPON_CATALOG,
@@ -18,14 +22,19 @@ interface GarageModalProps {
   config: VehicleConfig;
   onChange: (next: VehicleConfig) => void;
   onClose: () => void;
+  onFocusChange?: (focus: 'ninja' | 'vehicle') => void;
 }
 
-type GarageTab = 'chassis' | 'paint' | 'weapon' | 'mods';
+type GarageTab = 'ninja' | 'chassis' | 'paint' | 'weapon' | 'mods';
 
-export const GarageModal: React.FC<GarageModalProps> = ({ config, onChange, onClose }) => {
-  const [tab, setTab] = useState<GarageTab>('chassis');
+export const GarageModal: React.FC<GarageModalProps> = ({ config, onChange, onClose, onFocusChange }) => {
+  const [tab, setTab] = useState<GarageTab>('ninja');
   const set = <K extends keyof VehicleConfig>(key: K, val: VehicleConfig[K]) => {
     onChange({ ...config, [key]: val });
+  };
+  const selectTab = (next: GarageTab) => {
+    setTab(next);
+    onFocusChange?.(next === 'ninja' ? 'ninja' : 'vehicle');
   };
 
   return (
@@ -34,9 +43,11 @@ export const GarageModal: React.FC<GarageModalProps> = ({ config, onChange, onCl
       <div className="flex items-start justify-between gap-4">
         <div className="pointer-events-auto rounded-lg border border-white/15 bg-[#0d1626]/90 px-4 py-2.5">
           <div className="font-display text-lg font-bold tracking-wide text-white">
-            Garaje · {CHASSIS_CATALOG[config.chassis].name}
+            {tab === 'ninja' ? 'Ninja · Personalizar Colores' : `Garaje · ${CHASSIS_CATALOG[config.chassis].name}`}
           </div>
-          <div className="text-xs text-slate-300">Arrastra el fondo para girar tu vehículo</div>
+          <div className="text-xs text-slate-300">
+            {tab === 'ninja' ? 'Arrastra el fondo para girar a tu ninja' : 'Arrastra el fondo para girar tu vehículo'}
+          </div>
         </div>
 
         <button
@@ -56,16 +67,17 @@ export const GarageModal: React.FC<GarageModalProps> = ({ config, onChange, onCl
         <div className="mb-3 flex flex-wrap items-center gap-1 border-b border-white/10 pb-3">
           {(
             [
+              ['ninja', 'Ninja'],
               ['chassis', 'Chasis'],
               ['paint', 'Pintura y Luz'],
-              ['weapon', 'Arma de Techo'],
+              ['weapon', 'Arma'],
               ['mods', 'Alerón y Rines'],
             ] as Array<[GarageTab, string]>
           ).map(([id, label]) => (
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
+              onClick={() => selectTab(id)}
               className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-semibold transition ${
                 tab === id ? 'bg-[#ff6a1a] text-white' : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
@@ -74,6 +86,120 @@ export const GarageModal: React.FC<GarageModalProps> = ({ config, onChange, onCl
             </button>
           ))}
         </div>
+
+        {/* [Ninja] Personalización completa de colores en vivo */}
+        {tab === 'ninja' && (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Traje</span>
+                <input
+                  type="color"
+                  aria-label="Color libre del traje"
+                  value={config.ninjaSuitColor || '#191d24'}
+                  onChange={(e) => set('ninjaSuitColor', e.target.value)}
+                  className="h-5 w-6 cursor-pointer rounded border border-white/25 bg-transparent"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {NINJA_SUIT_SWATCHES.map((s) => (
+                  <button
+                    key={s.hex}
+                    type="button"
+                    title={s.name}
+                    onClick={() => set('ninjaSuitColor', s.hex)}
+                    className={`h-7 w-7 rounded-md border-2 transition ${
+                      (config.ninjaSuitColor || '#191d24') === s.hex
+                        ? 'scale-110 border-white'
+                        : 'border-white/20 hover:border-white/60'
+                    }`}
+                    style={{ backgroundColor: s.hex }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Cinturón y Cinta</span>
+                <input
+                  type="color"
+                  aria-label="Color libre del cinturón"
+                  value={config.ninjaBeltColor || '#dc2626'}
+                  onChange={(e) => set('ninjaBeltColor', e.target.value)}
+                  className="h-5 w-6 cursor-pointer rounded border border-white/25 bg-transparent"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {NINJA_BELT_SWATCHES.map((s) => (
+                  <button
+                    key={s.hex}
+                    type="button"
+                    title={s.name}
+                    onClick={() => set('ninjaBeltColor', s.hex)}
+                    className={`h-7 w-7 rounded-md border-2 transition ${
+                      (config.ninjaBeltColor || '#dc2626') === s.hex
+                        ? 'scale-110 border-white'
+                        : 'border-white/20 hover:border-white/60'
+                    }`}
+                    style={{ backgroundColor: s.hex }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Tono de Piel
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {NINJA_SKIN_SWATCHES.map((s) => (
+                  <button
+                    key={s.hex}
+                    type="button"
+                    title={s.name}
+                    onClick={() => set('ninjaSkinColor', s.hex)}
+                    className={`h-7 w-7 rounded-md border-2 transition ${
+                      (config.ninjaSkinColor || '#ffd1b3') === s.hex
+                        ? 'scale-110 border-white'
+                        : 'border-white/20 hover:border-white/60'
+                    }`}
+                    style={{ backgroundColor: s.hex }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Filo Katanas</span>
+                <input
+                  type="color"
+                  aria-label="Color libre de las katanas"
+                  value={config.ninjaBladeColor || '#cbd5e1'}
+                  onChange={(e) => set('ninjaBladeColor', e.target.value)}
+                  className="h-5 w-6 cursor-pointer rounded border border-white/25 bg-transparent"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {NINJA_BLADE_SWATCHES.map((s) => (
+                  <button
+                    key={s.hex}
+                    type="button"
+                    title={s.name}
+                    onClick={() => set('ninjaBladeColor', s.hex)}
+                    className={`h-7 w-7 rounded-md border-2 transition ${
+                      (config.ninjaBladeColor || '#cbd5e1') === s.hex
+                        ? 'scale-110 border-white'
+                        : 'border-white/20 hover:border-white/60'
+                    }`}
+                    style={{ backgroundColor: s.hex }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Tab bodies */}
         {tab === 'chassis' && (

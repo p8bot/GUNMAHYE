@@ -1,0 +1,583 @@
+/**
+ * botSystem.ts
+ * Sistema modular de bots de práctica en tiempo real (0 a 6 bots):
+ * - Modos: 'static' (blanco fijo), 'strafe' (movimiento lateral), 'combat' (se mueve, cubre y dispara).
+ * - Puntos de spawn verificados contra WORLD_COLLIDERS (nunca dentro de muros ni encima del jugador).
+ * - Reutiliza createAnimRig + AnimStateMachine para animaciones articuladas coherentes.
+ * - Barra de vida flotante ligera + overlay opcional de hitboxes (cuerpo + cabeza).
+ */
+
+import * as THREE from 'three';
+import { ARENA_HALF_SIZE } from '../../shared/protocol';
+import {
+  COVER_CRATES,
+  isPointClearOfColliders,
+  resolveCircleWorldCollisions,
+  sampleGroundHeight,
+} from '../world/MapLayout';
+import { createAnimRig, type AnimRig, type AnimRigColors } from './animRig';
+import { AnimStateMachine } from './animStateMachine';
+import type { MovementSnapshot } from './movementController';
+import { hasClearLineOfSight, raycastUnified, type BotHitboxTarget } from './weaponSystem';
+
+export type BotBehavior = 'static' | 'strafe' | 'combat';
+
+export const MAX_PRACTICE_BOTS = 6;
+
+export interface BotShotEvent {
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  hitPlayer: boolean;
+}
+
+const BOT_PALETTES: AnimRigColors[] = [
+  { suit: '#7f1d1d', belt: '#fbbf24', skin: '#ffd1b3', blade: '#cbd5e1' },
+  { suit: '#1e3a8a', belt: '#38bdf8', skin: '#e0a97d', blade: '#e2e8f0' },
+  { suit: '#065f46', belt: '#a3e635', skin: '#ffd1b3', blade: '#cbd5e1' },
+  { suit: '#581c87', belt: '#f472b6', skin: '#b87a52', blade: '#e2e8f0' },
+  { suit: '#9a3412', belt: '#fde047', skin: '#ffe2cc', blade: '#cbd5e1' },
+  { suit: '#334155', belt: '#ff6a1a', skin: '#e0a97d', blade: '#94a3b8' },
+];
+
+// Puntos candidatos despejados alrededor de la plaza y detrás/junto a coberturas
+const SPAWN_CANDIDATES: Array<[number, number]> = [
+  [0, 1.5],
+  [-6.5, 4.2],
+  [6.5, 4.2],
+  [-6.5, -4.5],
+  [6.5, -4.5],
+  [0, -11.5],
+  [-15.5, 7.5],
+  [15.5, 7.5],
+  [-16.5, -8.5],
+  [16.5, -8.5],
+  [-7.5, -14.5],
+  [7.5, -14.5],
+  [0, 14.2],
+  [-12.5, 16.5],
+  [12.5, 16.5],
+];
+
+const BOT_BODY_RADIUS = 0.56;
+const BOT_BODY_HEIGHT = 1.38;
+const BOT_HEAD_CENTER_Y = 1.66;
+const BOT_HEAD_RADIUS = 0.43;
+const BOT_MAX_HP = 100;
+const BOT_RESPAWN_TIME = 2.1;
+
+interface PracticeBotEntity {
+  id: string;
+  rig: AnimRig;
+  animSM: AnimStateMachine;
+  hpGroup: THREE.Group;
+  hpFill: THREE.Mesh;
+  hpFillMat: THREE.MeshBasicMaterial;
+  hitboxGroup: THREE.Group;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  anchorX: number;
+  anchorZ: number;
+  moveYaw: number;
+  aimYaw: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  respawnTimer: number;
+  hitFlash: number;
+  hitImpulse: number;
+  recoilImpulse: number;
+  fireCooldown: number;
+  strafePhase: number;
+  strafeDir: number;
+  coverTimer: number;
+  coverTargetX: number;
+  coverTargetZ: number;
+  strideCycle: number;
+  damageBurstTimer: number;
+}
+
+const _botEye = new THREE.Vector3();
+const _playerChest = new THREE.Vector3();
+const _muzzle = new THREE.Vector3();
+const _shotDir = new THREE.Vector3();
+
+export class BotManager {
+  private scene: THREE.Scene;
+  private contactShadowTex: THREE.CanvasTexture;
+  private bots: PracticeBotEntity[] = [];
+  private behavior: BotBehavior = 'strafe';
+  private showHitboxes = false;
+  private nextId = 1;
+
+  // Geometrías/materiales compartidos para barras de vida y wireframes de hitbox
+  private hpBgGeo = new THREE.PlaneGeometry(1.18, 0.14);
+  private hpBgMat = new THREE.MeshBasicMaterial({
+    color: 0x0f172a,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+    depthTest: true,
+  });
+  private hpFillGeo = new THREE.PlaneGeometry(1.1, 0.085);
+  private bodyBoxGeo = new THREE.CylinderGeometry(BOT_BODY_RADIUS, BOT_BODY_RADIUS, BOT_BODY_HEIGHT, 10, 1, false);
+  private headBoxGeo = new THREE.SphereGeometry(BOT_HEAD_RADIUS, 10, 8);
+  private bodyWireMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true, transparent: true, opacity: 0.65 });
+  private headWireMat = new THREE.MeshBasicMaterial({ color: 0xff6a1a, wireframe: true, transparent: true, opacity: 0.85 });
+
+  constructor(scene: THREE.Scene, contactShadowTex: THREE.CanvasTexture) {
+    this.scene = scene;
+    this.contactShadowTex = contactShadowTex;
+    // Ajusta el pivote de la barra de vida a la izquierda para escalar limpiamente desde el borde izquierdo
+    this.hpFillGeo.translate(0.55, 0, 0);
+  }
+
+  public get count(): number {
+    return this.bots.length;
+  }
+
+  public get currentBehavior(): BotBehavior {
+    return this.behavior;
+  }
+
+  public get hitboxesVisible(): boolean {
+    return this.showHitboxes;
+  }
+
+  public getTargets(): BotHitboxTarget[] {
+    return this.bots.map((b) => ({
+      id: b.id,
+      x: b.x,
+      y: b.y,
+      z: b.z,
+      bodyRadius: BOT_BODY_RADIUS,
+      bodyHeight: BOT_BODY_HEIGHT,
+      headCenterY: BOT_HEAD_CENTER_Y,
+      headRadius: BOT_HEAD_RADIUS,
+      alive: b.alive,
+    }));
+  }
+
+  public setBehavior(behavior: BotBehavior) {
+    this.behavior = behavior;
+    for (const b of this.bots) {
+      b.anchorX = b.x;
+      b.anchorZ = b.z;
+      b.coverTimer = 0;
+    }
+  }
+
+  public setShowHitboxes(show: boolean) {
+    this.showHitboxes = show;
+    for (const b of this.bots) {
+      b.hitboxGroup.visible = show && b.alive;
+      b.hpGroup.visible = b.alive;
+    }
+  }
+
+  public setCount(targetCount: number, playerX: number, playerZ: number) {
+    const clamped = Math.max(0, Math.min(MAX_PRACTICE_BOTS, targetCount));
+    while (this.bots.length < clamped) {
+      this.spawnOne(playerX, playerZ);
+    }
+    while (this.bots.length > clamped) {
+      const removed = this.bots.pop()!;
+      this.scene.remove(removed.rig.root);
+      this.scene.remove(removed.hpGroup);
+      this.scene.remove(removed.hitboxGroup);
+      removed.rig.dispose();
+      removed.hpFillMat.dispose();
+    }
+  }
+
+  public healAll() {
+    for (const b of this.bots) {
+      b.hp = b.maxHp;
+      if (!b.alive) {
+        b.alive = true;
+        b.respawnTimer = 0;
+        b.rig.root.visible = true;
+        b.hpGroup.visible = true;
+        b.hitboxGroup.visible = this.showHitboxes;
+      }
+      b.hitFlash = 0;
+      b.hitImpulse = 0;
+      this.updateHpVisual(b);
+    }
+  }
+
+  public resetAll(playerX: number, playerZ: number) {
+    const saved = this.bots.length;
+    this.setCount(0, playerX, playerZ);
+    this.setCount(saved, playerX, playerZ);
+  }
+
+  public applyDamage(
+    botId: string,
+    amount: number
+  ): { applied: boolean; killed: boolean; x: number; y: number; z: number } {
+    const b = this.bots.find((it) => it.id === botId);
+    if (!b || !b.alive) return { applied: false, killed: false, x: 0, y: 0, z: 0 };
+
+    b.hp = Math.max(0, b.hp - amount);
+    b.hitFlash = 1.0;
+    b.hitImpulse = 0.9;
+    b.damageBurstTimer = 0.25;
+    this.updateHpVisual(b);
+
+    if (b.hp <= 0) {
+      b.alive = false;
+      b.respawnTimer = BOT_RESPAWN_TIME;
+      b.rig.root.visible = false;
+      b.hpGroup.visible = false;
+      b.hitboxGroup.visible = false;
+      return { applied: true, killed: true, x: b.x, y: b.y + 1.05, z: b.z };
+    }
+    return { applied: true, killed: false, x: b.x, y: b.y + 1.05, z: b.z };
+  }
+
+  private pickClearSpawn(playerX: number, playerZ: number): { x: number; y: number; z: number } {
+    // 1. Probar puntos curados primero
+    const shuffled = [...SPAWN_CANDIDATES].sort(() => Math.random() - 0.5);
+    for (const [cx, cz] of shuffled) {
+      if (!isPointClearOfColliders(cx, cz, 1.35)) continue;
+      if (Math.hypot(cx - playerX, cz - playerZ) < 8.5) continue;
+      const tooClose = this.bots.some((b) => Math.hypot(b.x - cx, b.z - cz) < 3.4);
+      if (tooClose) continue;
+      const g = sampleGroundHeight(cx, cz);
+      return { x: cx, y: g.height, z: cz };
+    }
+
+    // 2. Fallback por anillo despejado alrededor del centro
+    for (let i = 0; i < 24; i++) {
+      const ang = (i / 24) * Math.PI * 2 + Math.random() * 0.2;
+      const rad = 11 + (i % 3) * 5.5;
+      const rx = Math.cos(ang) * rad;
+      const rz = Math.sin(ang) * rad;
+      if (!isPointClearOfColliders(rx, rz, 1.35)) continue;
+      if (Math.hypot(rx - playerX, rz - playerZ) < 7.0) continue;
+      const tooClose = this.bots.some((b) => Math.hypot(b.x - rx, b.z - rz) < 2.8);
+      if (tooClose) continue;
+      const g = sampleGroundHeight(rx, rz);
+      return { x: rx, y: g.height, z: rz };
+    }
+
+    const g = sampleGroundHeight(0, 0);
+    return { x: 0, y: g.height, z: 0 };
+  }
+
+  private spawnOne(playerX: number, playerZ: number) {
+    const idx = this.bots.length;
+    const palette = BOT_PALETTES[idx % BOT_PALETTES.length];
+    const rig = createAnimRig(this.contactShadowTex, palette);
+    rig.setWeaponStyle(idx % 3 === 1 ? 'smg' : 'rifle');
+
+    const pos = this.pickClearSpawn(playerX, playerZ);
+    rig.root.position.set(pos.x, pos.y, pos.z);
+    this.scene.add(rig.root);
+
+    // Barra de vida flotante (siempre legible, 1 plano fondo + 1 plano relleno)
+    const hpGroup = new THREE.Group();
+    const hpBg = new THREE.Mesh(this.hpBgGeo, this.hpBgMat);
+    const hpFillMat = new THREE.MeshBasicMaterial({
+      color: 0x22c55e,
+      side: THREE.DoubleSide,
+      depthTest: true,
+    });
+    const hpFill = new THREE.Mesh(this.hpFillGeo, hpFillMat);
+    hpFill.position.set(-0.55, 0, 0.01);
+    hpGroup.add(hpBg, hpFill);
+    hpGroup.position.set(pos.x, pos.y + 2.38, pos.z);
+    this.scene.add(hpGroup);
+
+    // Hitbox wireframe opcional (cuerpo + cabeza)
+    const hitboxGroup = new THREE.Group();
+    const bodyWire = new THREE.Mesh(this.bodyBoxGeo, this.bodyWireMat);
+    bodyWire.position.y = BOT_BODY_HEIGHT * 0.5 + 0.06;
+    const headWire = new THREE.Mesh(this.headBoxGeo, this.headWireMat);
+    headWire.position.y = BOT_HEAD_CENTER_Y;
+    hitboxGroup.add(bodyWire, headWire);
+    hitboxGroup.position.set(pos.x, pos.y, pos.z);
+    hitboxGroup.visible = this.showHitboxes;
+    this.scene.add(hitboxGroup);
+
+    const bot: PracticeBotEntity = {
+      id: `bot-${this.nextId++}`,
+      rig,
+      animSM: new AnimStateMachine(),
+      hpGroup,
+      hpFill,
+      hpFillMat,
+      hitboxGroup,
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      vx: 0,
+      vz: 0,
+      anchorX: pos.x,
+      anchorZ: pos.z,
+      moveYaw: Math.atan2(playerX - pos.x, playerZ - pos.z),
+      aimYaw: Math.atan2(playerX - pos.x, playerZ - pos.z),
+      hp: BOT_MAX_HP,
+      maxHp: BOT_MAX_HP,
+      alive: true,
+      respawnTimer: 0,
+      hitFlash: 0,
+      hitImpulse: 0,
+      recoilImpulse: 0,
+      fireCooldown: 0.9 + Math.random() * 1.1,
+      strafePhase: Math.random() * Math.PI * 2,
+      strafeDir: idx % 2 === 0 ? 1 : -1,
+      coverTimer: 0,
+      coverTargetX: pos.x,
+      coverTargetZ: pos.z,
+      strideCycle: Math.random() * Math.PI * 2,
+      damageBurstTimer: 0,
+    };
+
+    this.bots.push(bot);
+    this.updateHpVisual(bot);
+  }
+
+  private updateHpVisual(b: PracticeBotEntity) {
+    const ratio = THREE.MathUtils.clamp(b.hp / b.maxHp, 0.001, 1);
+    b.hpFill.scale.x = ratio;
+    if (ratio > 0.55) b.hpFillMat.color.setHex(0x22c55e);
+    else if (ratio > 0.28) b.hpFillMat.color.setHex(0xf59e0b);
+    else b.hpFillMat.color.setHex(0xef4444);
+  }
+
+  public update(
+    dt: number,
+    playerX: number,
+    playerY: number,
+    playerZ: number,
+    cameraQuat: THREE.Quaternion,
+    onBotShot: (ev: BotShotEvent) => void
+  ) {
+    for (const b of this.bots) {
+      if (!b.alive) {
+        b.respawnTimer -= dt;
+        if (b.respawnTimer <= 0) {
+          const sp = this.pickClearSpawn(playerX, playerZ);
+          b.x = sp.x;
+          b.y = sp.y;
+          b.z = sp.z;
+          b.anchorX = sp.x;
+          b.anchorZ = sp.z;
+          b.vx = 0;
+          b.vz = 0;
+          b.hp = b.maxHp;
+          b.alive = true;
+          b.hitFlash = 0;
+          b.hitImpulse = 0;
+          b.fireCooldown = 1.0 + Math.random() * 0.9;
+          b.rig.root.visible = true;
+          b.hpGroup.visible = true;
+          b.hitboxGroup.visible = this.showHitboxes;
+          this.updateHpVisual(b);
+        }
+        continue;
+      }
+
+      const toPx = playerX - b.x;
+      const toPz = playerZ - b.z;
+      const distToPlayer = Math.hypot(toPx, toPz) || 0.001;
+      const desiredAimYaw = Math.atan2(toPx, toPz);
+      b.aimYaw = desiredAimYaw;
+
+      let targetVx = 0;
+      let targetVz = 0;
+
+      if (this.behavior === 'strafe') {
+        b.strafePhase += dt * 1.45;
+        const rightX = -Math.cos(desiredAimYaw);
+        const rightZ = Math.sin(desiredAimYaw);
+        const osc = Math.sin(b.strafePhase);
+        const speed = 5.4;
+        targetVx = rightX * osc * speed * b.strafeDir;
+        targetVz = rightZ * osc * speed * b.strafeDir;
+        // Mantener el bot cerca de su zona ancla
+        const driftX = b.anchorX - b.x;
+        const driftZ = b.anchorZ - b.z;
+        if (Math.hypot(driftX, driftZ) > 6.5) {
+          targetVx += driftX * 0.8;
+          targetVz += driftZ * 0.8;
+        }
+      } else if (this.behavior === 'combat') {
+        b.coverTimer -= dt;
+        b.strafePhase += dt * 1.85;
+        if (b.coverTimer <= 0 || b.damageBurstTimer > 0) {
+          b.coverTimer = 2.1 + Math.random() * 1.6;
+          // Buscar una cobertura cercana para asomarse/cubrirse o flanquear
+          const pick = COVER_CRATES[Math.floor(Math.random() * COVER_CRATES.length)];
+          const awayLen = Math.hypot(pick.x - playerX, pick.z - playerZ) || 1;
+          const ox = ((pick.x - playerX) / awayLen) * (2.2 + Math.random() * 1.4);
+          const oz = ((pick.z - playerZ) / awayLen) * (2.2 + Math.random() * 1.4);
+          const sideSign = Math.random() < 0.5 ? -1 : 1;
+          const cx = pick.x + ox + (-oz * 0.65) * sideSign;
+          const cz = pick.z + oz + (ox * 0.65) * sideSign;
+          if (isPointClearOfColliders(cx, cz, 1.0)) {
+            b.coverTargetX = cx;
+            b.coverTargetZ = cz;
+          } else {
+            b.coverTargetX = b.anchorX + (Math.random() - 0.5) * 9;
+            b.coverTargetZ = b.anchorZ + (Math.random() - 0.5) * 9;
+          }
+          b.strafeDir = -b.strafeDir;
+        }
+
+        const dx = b.coverTargetX - b.x;
+        const dz = b.coverTargetZ - b.z;
+        const dGoal = Math.hypot(dx, dz);
+        if (dGoal > 1.2) {
+          const sp = 7.4;
+          targetVx = (dx / dGoal) * sp;
+          targetVz = (dz / dGoal) * sp;
+        } else {
+          // Strafe táctico al llegar a cobertura
+          const rightX = -Math.cos(desiredAimYaw);
+          const rightZ = Math.sin(desiredAimYaw);
+          const s = Math.sin(b.strafePhase) * 4.2 * b.strafeDir;
+          targetVx = rightX * s;
+          targetVz = rightZ * s;
+        }
+
+        // Disparo de combate SOLO con línea de visión despejada contra muros
+        b.fireCooldown -= dt;
+        if (b.fireCooldown <= 0 && distToPlayer < 46) {
+          _botEye.set(b.x, b.y + 1.45, b.z);
+          _playerChest.set(playerX, playerY + 1.15, playerZ);
+          if (hasClearLineOfSight(_botEye, _playerChest)) {
+            b.fireCooldown = 1.05 + Math.random() * 0.65;
+            b.recoilImpulse = 0.72;
+            b.rig.triggerMuzzleFlash(0.85);
+            b.rig.muzzlePoint.getWorldPosition(_muzzle);
+
+            // Pequeña imprecisión justa para entrenamiento
+            _shotDir.subVectors(_playerChest, _muzzle).normalize();
+            const inaccuracy = distToPlayer < 12 ? 0.045 : 0.075;
+            _shotDir.x += (Math.random() - 0.5) * inaccuracy;
+            _shotDir.y += (Math.random() - 0.5) * inaccuracy * 0.6;
+            _shotDir.z += (Math.random() - 0.5) * inaccuracy;
+            _shotDir.normalize();
+
+            const wallHit = raycastUnified(_muzzle, _shotDir, 52, [], true);
+            const playerDist = _muzzle.distanceTo(_playerChest);
+            const hitPlayer = (!wallHit.hit || playerDist < wallHit.distance) && Math.random() < 0.42;
+            const toPt = hitPlayer
+              ? _playerChest.clone()
+              : wallHit.hit
+                ? wallHit.point
+                : _muzzle.clone().addScaledVector(_shotDir, 36);
+
+            onBotShot({ from: _muzzle.clone(), to: toPt, hitPlayer });
+          } else {
+            b.fireCooldown = 0.35;
+          }
+        }
+      }
+
+      // Integrar movimiento con suavizado e impedir atravesar paredes/cajas
+      b.vx = THREE.MathUtils.damp(b.vx, targetVx, 9, dt);
+      b.vz = THREE.MathUtils.damp(b.vz, targetVz, 9, dt);
+      b.x += b.vx * dt;
+      b.z += b.vz * dt;
+
+      const col = resolveCircleWorldCollisions(b.x, b.y, b.z, b.vx, b.vz, BOT_BODY_RADIUS);
+      b.x = col.x;
+      b.z = col.z;
+      b.vx = col.vx;
+      b.vz = col.vz;
+
+      const lim = ARENA_HALF_SIZE - 3;
+      b.x = THREE.MathUtils.clamp(b.x, -lim, lim);
+      b.z = THREE.MathUtils.clamp(b.z, -lim, lim);
+
+      const g = sampleGroundHeight(b.x, b.z);
+      b.y = g.height;
+
+      const hSpd = Math.hypot(b.vx, b.vz);
+      if (hSpd > 0.35) {
+        b.moveYaw = Math.atan2(b.vx, b.vz);
+        b.strideCycle += dt * (3.6 + hSpd * 0.78);
+      } else {
+        b.moveYaw = desiredAimYaw;
+      }
+
+      b.hitFlash = THREE.MathUtils.damp(b.hitFlash, 0, 10, dt);
+      b.hitImpulse = THREE.MathUtils.damp(b.hitImpulse, 0, 12, dt);
+      b.recoilImpulse = THREE.MathUtils.damp(b.recoilImpulse, 0, 16, dt);
+      b.damageBurstTimer = Math.max(0, b.damageBurstTimer - dt);
+
+      const moveSnap: MovementSnapshot = {
+        x: b.x,
+        y: b.y,
+        z: b.z,
+        vx: b.vx,
+        vy: 0,
+        vz: b.vz,
+        speed: hSpd,
+        horizSpeed: hSpd,
+        groundY: b.y,
+        grounded: true,
+        onRamp: g.onRamp,
+        moveYaw: b.moveYaw,
+        aimYaw: b.aimYaw,
+        aimPitch: 0,
+        localMoveX: 0,
+        localMoveZ: hSpd / 12,
+        state: hSpd > 6.4 ? 'sprint' : hSpd > 0.35 ? 'walk' : 'idle',
+        slideActive: false,
+        slideProgress: 0,
+        slideSideSign: 1,
+        slideCooldownRatio: 0,
+        justStartedSlide: false,
+        justJumped: false,
+        justLanded: false,
+        landingImpact: 0,
+        anticipationRatio: 0,
+        strideCycle: b.strideCycle,
+        isSlideJumpBoosted: false,
+      };
+
+      const pose = b.animSM.update(dt, moveSnap, {
+        adsBlend: this.behavior === 'combat' ? 0.65 : 0.15,
+        recoilImpulse: b.recoilImpulse,
+        hitImpulse: b.hitImpulse,
+        hitFlash: b.hitFlash,
+      });
+
+      b.rig.root.position.set(b.x, b.y, b.z);
+      b.rig.applyPose(pose, dt);
+
+      // Barra de vida billboard sobre la cabeza del bot
+      b.hpGroup.position.set(b.x, b.y + 2.38, b.z);
+      b.hpGroup.quaternion.copy(cameraQuat);
+
+      // Hitbox wireframe sigue al bot
+      b.hitboxGroup.position.set(b.x, b.y, b.z);
+      b.hitboxGroup.visible = this.showHitboxes;
+    }
+  }
+
+  public dispose() {
+    for (const b of this.bots) {
+      this.scene.remove(b.rig.root);
+      this.scene.remove(b.hpGroup);
+      this.scene.remove(b.hitboxGroup);
+      b.rig.dispose();
+      b.hpFillMat.dispose();
+    }
+    this.bots = [];
+    this.hpBgGeo.dispose();
+    this.hpBgMat.dispose();
+    this.hpFillGeo.dispose();
+    this.bodyBoxGeo.dispose();
+    this.headBoxGeo.dispose();
+    this.bodyWireMat.dispose();
+    this.headWireMat.dispose();
+  }
+}

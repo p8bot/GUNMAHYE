@@ -1,19 +1,13 @@
 import React, { useRef, useState } from 'react';
 import { Crosshair, Focus, ArrowUpFromLine, ChevronsDown, RotateCw } from 'lucide-react';
-import type { TouchInputState } from '../game/engine/GameEngine';
+import type { PlaygroundTouchInput } from '../game/core/PlaygroundEngine';
 
-// [PvP Móvil] Controles táctiles reales de shooter:
-// - Izquierda: joystick analógico virtual 360° (avance, atrás, strafe lateral)
-// - Mitad derecha: arrastre libre para rotar la cámara TPS (yaw + pitch)
-// - Esquina inferior derecha: botones separados sin solapamiento (Disparar, ADS, Salto, Slide, Recargar)
 interface TouchControlsProps {
   visible: boolean;
   adsActive: boolean;
-  slideCooldownRatio: number;
-  ammo: number;
-  magSize: number;
   reloading: boolean;
-  onTouchChange: (partial: Partial<TouchInputState>) => void;
+  slideCooldownRatio: number;
+  onTouchChange: (partial: Partial<PlaygroundTouchInput>) => void;
   onLook: (dx: number, dy: number) => void;
   onToggleAds: () => void;
   onSlide: () => void;
@@ -26,10 +20,8 @@ const JOY_MAX_RADIUS = 40;
 export const TouchControls: React.FC<TouchControlsProps> = ({
   visible,
   adsActive,
-  slideCooldownRatio,
-  ammo,
-  magSize,
   reloading,
+  slideCooldownRatio,
   onTouchChange,
   onLook,
   onToggleAds,
@@ -37,16 +29,13 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onJump,
   onReload,
 }) => {
-  // Estado del joystick analógico
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
   const joyPointerId = useRef<number | null>(null);
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  // Estado del área táctil derecha para cámara libre
   const lookPointerId = useRef<number | null>(null);
   const lookLast = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  // Soporte drag-to-aim dentro del propio botón de disparo
   const firePointerId = useRef<number | null>(null);
   const fireLast = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
@@ -66,24 +55,24 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       dy = (dy / dist) * JOY_MAX_RADIUS;
     }
     setKnobOffset({ x: dx, y: dy });
-    // Arriba (dy < 0) = avanzar (+moveY); derecha (dx > 0) = strafe derecha (+moveX)
     onTouchChange({
       moveX: dx / JOY_MAX_RADIUS,
       moveY: -dy / JOY_MAX_RADIUS,
+      sprint: dist > JOY_MAX_RADIUS * 0.72,
     });
   };
 
   const resetJoystick = () => {
     joyPointerId.current = null;
     setKnobOffset({ x: 0, y: 0 });
-    onTouchChange({ moveX: 0, moveY: 0 });
+    onTouchChange({ moveX: 0, moveY: 0, sprint: false });
   };
 
   const slideOnCd = slideCooldownRatio > 0.02;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 select-none">
-      {/* Zona táctil derecha invisible para girar la cámara libremente */}
+      {/* Right-half touch camera drag surface */}
       <div
         className="pointer-events-auto fixed bottom-0 left-[40%] right-0 top-14 z-10 touch-none"
         onPointerDown={(e) => {
@@ -97,7 +86,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           const dx = e.clientX - lookLast.current.x;
           const dy = e.clientY - lookLast.current.y;
           lookLast.current = { x: e.clientX, y: e.clientY };
-          onLook(dx * 1.15, dy * 0.9);
+          onLook(dx * 1.15, dy * 0.95);
         }}
         onPointerUp={(e) => {
           if (lookPointerId.current === e.pointerId) lookPointerId.current = null;
@@ -107,7 +96,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         }}
       />
 
-      {/* Joystick virtual analógico 360° (esquina inferior izquierda) */}
+      {/* Analog 360° virtual joystick */}
       <div className="pointer-events-auto fixed bottom-6 left-6 z-20 touch-none">
         <div
           ref={joyBaseRef}
@@ -131,21 +120,17 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             if (joyPointerId.current === e.pointerId) resetJoystick();
           }}
         >
-          {/* Anillo interior guía */}
           <span className="h-14 w-14 rounded-full border border-white/15" />
-          {/* Perilla que sigue el dedo */}
           <span
             className="absolute h-12 w-12 rounded-full border-2 border-white/75 bg-white/30 shadow-lg"
-            style={{
-              transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
-            }}
+            style={{ transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)` }}
           />
         </div>
       </div>
 
-      {/* Botones táctiles separados sin solapamiento (esquina inferior derecha) */}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-20 h-[196px] w-[216px]">
-        {/* RECARGAR */}
+      {/* Separated non-overlapping shooter buttons */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-20 h-[218px] w-[206px]">
+        {/* RELOAD */}
         <button
           type="button"
           aria-label="Recargar"
@@ -154,16 +139,14 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             e.stopPropagation();
             onReload();
           }}
-          className={`pointer-events-auto absolute bottom-[56px] right-[162px] flex h-12 w-12 touch-none flex-col items-center justify-center rounded-full border text-[9px] font-bold active:scale-95 ${
+          className={`pointer-events-auto absolute bottom-[152px] right-[72px] flex h-11 w-11 touch-none flex-col items-center justify-center rounded-full border text-[8px] font-bold active:scale-95 ${
             reloading
-              ? 'border-amber-400 bg-amber-500/30 text-amber-100'
-              : ammo <= 5
-                ? 'border-red-400/80 bg-red-500/25 text-red-100'
-                : 'border-white/25 bg-[#0c1524]/65 text-slate-100'
+              ? 'border-amber-300 bg-amber-500/45 text-white'
+              : 'border-white/25 bg-[#0c1524]/65 text-slate-100'
           }`}
         >
-          <RotateCw className="h-4 w-4" />
-          <span className="font-mono-tabular leading-none">{reloading ? '...' : `${ammo}`}</span>
+          <RotateCw className={`h-4 w-4 ${reloading ? 'animate-spin' : ''}`} />
+          <span className="leading-none">REC</span>
         </button>
 
         {/* ADS */}
@@ -175,17 +158,15 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             e.stopPropagation();
             onToggleAds();
           }}
-          className={`pointer-events-auto absolute bottom-[84px] right-[94px] flex h-14 w-14 touch-none flex-col items-center justify-center rounded-full border text-[9px] font-bold active:scale-95 ${
-            adsActive
-              ? 'border-sky-300 bg-sky-500/45 text-white'
-              : 'border-white/25 bg-[#0c1524]/65 text-slate-100'
+          className={`pointer-events-auto absolute bottom-[84px] right-[96px] flex h-14 w-14 touch-none flex-col items-center justify-center rounded-full border text-[9px] font-bold active:scale-95 ${
+            adsActive ? 'border-sky-300 bg-sky-500/45 text-white' : 'border-white/25 bg-[#0c1524]/65 text-slate-100'
           }`}
         >
           <Focus className="h-5 w-5" />
           <span className="leading-none">ADS</span>
         </button>
 
-        {/* SALTO */}
+        {/* JUMP */}
         <button
           type="button"
           aria-label="Saltar"
@@ -193,34 +174,30 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             e.preventDefault();
             e.stopPropagation();
             onJump();
-            onTouchChange({ jump: true });
           }}
-          onPointerUp={() => onTouchChange({ jump: false })}
-          onPointerLeave={() => onTouchChange({ jump: false })}
-          onPointerCancel={() => onTouchChange({ jump: false })}
           className="pointer-events-auto absolute bottom-[96px] right-2 flex h-14 w-14 touch-none flex-col items-center justify-center rounded-full border border-emerald-300/50 bg-[#0c1524]/65 text-[9px] font-bold text-emerald-100 active:scale-95 active:bg-emerald-500/45"
         >
           <ArrowUpFromLine className="h-5 w-5" />
           <span className="leading-none">SALTO</span>
         </button>
 
-        {/* SLIDE / AGACHARSE */}
+        {/* SLIDE */}
         <button
           type="button"
-          aria-label="Slide o agacharse"
+          aria-label="Slide"
           onPointerDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
             onSlide();
-            onTouchChange({ crouch: true });
+            onTouchChange({ slideHeld: true });
           }}
-          onPointerUp={() => onTouchChange({ crouch: false })}
-          onPointerLeave={() => onTouchChange({ crouch: false })}
-          onPointerCancel={() => onTouchChange({ crouch: false })}
-          className={`pointer-events-auto absolute bottom-2 right-[98px] flex h-14 w-14 touch-none flex-col items-center justify-center overflow-hidden rounded-full border text-[9px] font-bold active:scale-95 active:bg-amber-500/45 ${
+          onPointerUp={() => onTouchChange({ slideHeld: false })}
+          onPointerLeave={() => onTouchChange({ slideHeld: false })}
+          onPointerCancel={() => onTouchChange({ slideHeld: false })}
+          className={`pointer-events-auto absolute bottom-2 right-[96px] flex h-14 w-14 touch-none flex-col items-center justify-center overflow-hidden rounded-full border text-[9px] font-bold active:scale-95 ${
             slideOnCd
-              ? 'border-white/15 bg-[#0c1524]/50 text-slate-400'
-              : 'border-amber-300/60 bg-[#0c1524]/70 text-amber-100'
+              ? 'border-white/15 bg-[#0c1524]/45 text-slate-400'
+              : 'border-amber-300/60 bg-[#0c1524]/70 text-amber-100 active:bg-amber-500/45'
           }`}
         >
           <ChevronsDown className="h-5 w-5" />
@@ -233,7 +210,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           )}
         </button>
 
-        {/* DISPARAR (grande + permite arrastrar el dedo para seguir apuntando) */}
+        {/* FIRE (large + drag-to-aim) */}
         <button
           type="button"
           aria-label="Disparar"
@@ -270,11 +247,6 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           <span className="mt-0.5 text-[9px] font-bold tracking-wider">FUEGO</span>
         </button>
       </div>
-
-      {/* Etiqueta sutil oculta si no se usa — el número de cargador total vive en HUD */}
-      <span className="sr-only">
-        {ammo}/{magSize}
-      </span>
     </div>
   );
 };

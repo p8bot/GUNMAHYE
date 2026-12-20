@@ -14,6 +14,11 @@ export interface VehicleConfig {
   weapon: WeaponId;
   wheels: WheelStyleId;
   underglowColor: string; // '' for off
+  // [Ninja] Colores personalizables del personaje (opcionales para compatibilidad)
+  ninjaSuitColor?: string;
+  ninjaBeltColor?: string;
+  ninjaSkinColor?: string;
+  ninjaBladeColor?: string;
 }
 
 export interface ChassisStats {
@@ -158,6 +163,44 @@ export const UNDERGLOW_SWATCHES = [
   { name: 'White', hex: '#e2e8f0' },
 ];
 
+export const NINJA_SUIT_SWATCHES = [
+  { name: 'Negro Sombra', hex: '#191d24' },
+  { name: 'Carmesí', hex: '#b91c1c' },
+  { name: 'Azul Noche', hex: '#1d4ed8' },
+  { name: 'Blanco Nieve', hex: '#e2e8f0' },
+  { name: 'Verde Jade', hex: '#047857' },
+  { name: 'Violeta', hex: '#6d28d9' },
+  { name: 'Grafito', hex: '#475569' },
+  { name: 'Ámbar', hex: '#d97706' },
+];
+
+export const NINJA_BELT_SWATCHES = [
+  { name: 'Rojo Dojo', hex: '#dc2626' },
+  { name: 'Oro', hex: '#eab308' },
+  { name: 'Cian', hex: '#06b6d4' },
+  { name: 'Naranja', hex: '#ff6a1a' },
+  { name: 'Blanco', hex: '#f8fafc' },
+  { name: 'Lima', hex: '#84cc16' },
+  { name: 'Rosa', hex: '#ec4899' },
+  { name: 'Negro', hex: '#1e293b' },
+];
+
+export const NINJA_SKIN_SWATCHES = [
+  { name: 'Claro', hex: '#ffe2cc' },
+  { name: 'Durazno', hex: '#ffd1b3' },
+  { name: 'Trigueño', hex: '#e0a97d' },
+  { name: 'Bronce', hex: '#b87a52' },
+  { name: 'Oscuro', hex: '#7a4b32' },
+];
+
+export const NINJA_BLADE_SWATCHES = [
+  { name: 'Acero', hex: '#cbd5e1' },
+  { name: 'Oro', hex: '#fbbf24' },
+  { name: 'Hielo', hex: '#38bdf8' },
+  { name: 'Obsidiana', hex: '#334155' },
+  { name: 'Esmeralda', hex: '#34d399' },
+];
+
 export const DEFAULT_VEHICLE_CONFIG: VehicleConfig = {
   chassis: 'strider',
   paintColor: '#e6392e',
@@ -167,6 +210,10 @@ export const DEFAULT_VEHICLE_CONFIG: VehicleConfig = {
   weapon: 'rockets',
   wheels: 'alloy',
   underglowColor: '#ff5500',
+  ninjaSuitColor: '#191d24',
+  ninjaBeltColor: '#dc2626',
+  ninjaSkinColor: '#ffd1b3',
+  ninjaBladeColor: '#cbd5e1',
 };
 
 export interface PlayerNetState {

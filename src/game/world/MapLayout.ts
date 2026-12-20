@@ -97,6 +97,65 @@ export const BOOST_PADS: BoostPadDef[] = [
   { id: 'bp-w', x: -48, z: 0, w: 6.5, l: 9.5, rotY: Math.PI / 2, dirX: 1, dirZ: 0 },
 ];
 
+export interface BarrierDef {
+  id: string;
+  x: number;
+  z: number;
+  rotY: number;
+  w: number; // thickness along local X
+  l: number; // length along local Z
+  h: number;
+}
+
+export interface CoverCrateDef {
+  id: string;
+  x: number;
+  z: number;
+  w: number; // local X width
+  d: number; // local Z depth
+  h: number;
+  rotY: number;
+  tint: number;
+}
+
+export interface WorldOBBCollider {
+  id: string;
+  cx: number;
+  cz: number;
+  minY: number;
+  maxY: number;
+  halfX: number;
+  halfZ: number;
+  cos: number; // Math.cos(-rotY) for world -> local
+  sin: number; // Math.sin(-rotY) for world -> local
+  rotY: number;
+  kind: 'building' | 'wall' | 'barrier' | 'cover';
+}
+
+// Jersey barriers (shared between WorldBuilder rendering and solid bullet/movement collision)
+export const BARRIERS: BarrierDef[] = [
+  { id: 'bar-1', x: 28, z: -28, rotY: Math.PI / 4, w: 0.96, l: 5.0, h: 1.12 },
+  { id: 'bar-2', x: -28, z: -28, rotY: -Math.PI / 4, w: 0.96, l: 5.0, h: 1.12 },
+  { id: 'bar-3', x: 28, z: 28, rotY: -Math.PI / 4, w: 0.96, l: 5.0, h: 1.12 },
+  { id: 'bar-4', x: -28, z: 28, rotY: Math.PI / 4, w: 0.96, l: 5.0, h: 1.12 },
+  { id: 'bar-5', x: 22, z: -64, rotY: 0, w: 0.96, l: 5.0, h: 1.12 },
+  { id: 'bar-6', x: -22, z: 64, rotY: 0, w: 0.96, l: 5.0, h: 1.12 },
+  { id: 'bar-7', x: 64, z: 22, rotY: Math.PI / 2, w: 0.96, l: 5.0, h: 1.12 },
+  { id: 'bar-8', x: -64, z: -22, rotY: Math.PI / 2, w: 0.96, l: 5.0, h: 1.12 },
+];
+
+// Tactical cover walls & crates placed around the central plaza for PvP peeking & bullet-blocking checks
+export const COVER_CRATES: CoverCrateDef[] = [
+  { id: 'cov-n-l', x: -9.5, z: 9.5, w: 4.2, d: 1.25, h: 2.35, rotY: 0.18, tint: 0xd9dee5 },
+  { id: 'cov-n-r', x: 9.5, z: 9.5, w: 4.2, d: 1.25, h: 1.35, rotY: -0.18, tint: 0xe68b3e },
+  { id: 'cov-s-l', x: -10.5, z: -9.5, w: 3.4, d: 2.0, h: 2.55, rotY: -0.25, tint: 0x526174 },
+  { id: 'cov-s-r', x: 10.5, z: -9.5, w: 3.4, d: 2.0, h: 1.45, rotY: 0.25, tint: 0xd9dee5 },
+  { id: 'cov-c-w', x: -13.5, z: 0, w: 1.5, d: 4.6, h: 2.2, rotY: 0, tint: 0x64748b },
+  { id: 'cov-c-e', x: 13.5, z: 0, w: 1.5, d: 4.6, h: 2.2, rotY: 0, tint: 0x64748b },
+  { id: 'cov-mid-n', x: 0, z: 5.8, w: 3.6, d: 1.1, h: 1.28, rotY: 0, tint: 0xe68b3e },
+  { id: 'cov-mid-s', x: 0, z: -5.8, w: 3.6, d: 1.1, h: 1.28, rotY: 0, tint: 0xd9dee5 },
+];
+
 export const BUILDING_COLLIDERS: AABBCollider[] = BUILDINGS.map((b) => ({
   minX: b.x - b.w / 2,
   maxX: b.x + b.w / 2,
@@ -104,6 +163,129 @@ export const BUILDING_COLLIDERS: AABBCollider[] = BUILDINGS.map((b) => ({
   maxZ: b.z + b.d / 2,
   maxY: b.h,
 }));
+
+function makeOBB(
+  id: string,
+  cx: number,
+  cz: number,
+  minY: number,
+  maxY: number,
+  fullX: number,
+  fullZ: number,
+  rotY: number,
+  kind: WorldOBBCollider['kind']
+): WorldOBBCollider {
+  return {
+    id,
+    cx,
+    cz,
+    minY,
+    maxY,
+    halfX: fullX * 0.5,
+    halfZ: fullZ * 0.5,
+    cos: Math.cos(-rotY),
+    sin: Math.sin(-rotY),
+    rotY,
+    kind,
+  };
+}
+
+// Unified solid collider list (buildings, perimeter walls, Jersey barriers, cover crates/walls)
+// NOTE: Uses exact ArenaHalfSize = 132 to avoid circular imports with protocol.ts
+const _ARENA_HALF = 132;
+export const WORLD_COLLIDERS: WorldOBBCollider[] = [
+  ...BUILDINGS.map((b) => makeOBB(b.id, b.x, b.z, 0, b.h + 0.8, b.w + 0.6, b.d + 0.6, 0, 'building')),
+  makeOBB('wall-n', 0, -_ARENA_HALF, 0, 2.08, _ARENA_HALF * 2 + 2.6, 2.4, 0, 'wall'),
+  makeOBB('wall-s', 0, _ARENA_HALF, 0, 2.08, _ARENA_HALF * 2 + 2.6, 2.4, 0, 'wall'),
+  makeOBB('wall-w', -_ARENA_HALF, 0, 0, 2.08, 2.4, _ARENA_HALF * 2 + 2.6, 0, 'wall'),
+  makeOBB('wall-e', _ARENA_HALF, 0, 0, 2.08, 2.4, _ARENA_HALF * 2 + 2.6, 0, 'wall'),
+  ...BARRIERS.map((b) => makeOBB(b.id, b.x, b.z, 0, b.h, b.w, b.l, b.rotY, 'barrier')),
+  ...COVER_CRATES.map((c) => makeOBB(c.id, c.x, c.z, 0, c.h, c.w, c.d, c.rotY, 'cover')),
+];
+
+/**
+ * Checks whether a horizontal circle (x, z, radius) at height y overlaps any solid world collider.
+ * Used by both MovementController and bot spawn clearance checks.
+ */
+export function resolveCircleWorldCollisions(
+  x: number,
+  y: number,
+  z: number,
+  vx: number,
+  vz: number,
+  radius: number
+): { x: number; z: number; vx: number; vz: number; collided: boolean } {
+  let outX = x;
+  let outZ = z;
+  let outVx = vx;
+  let outVz = vz;
+  let collided = false;
+
+  for (const c of WORLD_COLLIDERS) {
+    if (y >= c.maxY - 0.14 || y + 1.55 <= c.minY) continue;
+    const dx = outX - c.cx;
+    const dz = outZ - c.cz;
+    // World -> local
+    const lx = dx * c.cos - dz * c.sin;
+    const lz = dx * c.sin + dz * c.cos;
+    const clx = Math.max(-c.halfX, Math.min(lx, c.halfX));
+    const clz = Math.max(-c.halfZ, Math.min(lz, c.halfZ));
+    const ex = lx - clx;
+    const ez = lz - clz;
+    const dSq = ex * ex + ez * ez;
+    if (dSq < radius * radius) {
+      let lnx = 0;
+      let lnz = 0;
+      let pen = 0;
+      if (dSq > 1e-6) {
+        const d = Math.sqrt(dSq);
+        lnx = ex / d;
+        lnz = ez / d;
+        pen = radius - d;
+      } else {
+        // Center is inside OBB: push out along shallowest axis
+        const px = c.halfX - Math.abs(lx);
+        const pz = c.halfZ - Math.abs(lz);
+        if (px < pz) {
+          lnx = lx >= 0 ? 1 : -1;
+          pen = px + radius;
+        } else {
+          lnz = lz >= 0 ? 1 : -1;
+          pen = pz + radius;
+        }
+      }
+      // Local -> world (transpose of rotation: cos, -sin / sin, cos)
+      const wnx = lnx * c.cos + lnz * c.sin;
+      const wnz = -lnx * c.sin + lnz * c.cos;
+      outX += wnx * pen;
+      outZ += wnz * pen;
+      const vn = outVx * wnx + outVz * wnz;
+      if (vn < 0) {
+        outVx -= wnx * vn;
+        outVz -= wnz * vn;
+      }
+      collided = true;
+    }
+  }
+
+  return { x: outX, z: outZ, vx: outVx, vz: outVz, collided };
+}
+
+/**
+ * Checks if a spawn coordinate is free of all buildings, walls, barriers, and cover crates.
+ */
+export function isPointClearOfColliders(x: number, z: number, clearance = 1.15): boolean {
+  for (const c of WORLD_COLLIDERS) {
+    const dx = x - c.cx;
+    const dz = z - c.cz;
+    const lx = dx * c.cos - dz * c.sin;
+    const lz = dx * c.sin + dz * c.cos;
+    if (Math.abs(lx) < c.halfX + clearance && Math.abs(lz) < c.halfZ + clearance) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Computes ground / ramp surface height at world coordinate (x, z).
