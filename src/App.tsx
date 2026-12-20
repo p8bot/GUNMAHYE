@@ -61,6 +61,17 @@ const INITIAL_HUD: HudSnapshot = {
   score: 0,
   radar: [],
   boostActive: false,
+  // [PvP Móvil] Inicia SIEMPRE a pie con arma cargada
+  onFoot: true,
+  stance: 'stand',
+  adsActive: false,
+  slideCooldownRatio: 0,
+  ammo: 24,
+  magSize: 24,
+  reloading: false,
+  reloadRatio: 1,
+  botHp: 100,
+  botAlive: true,
 };
 
 type ScreenState = 'title' | 'playing' | 'garage' | 'paused';
@@ -88,11 +99,34 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [contextLost, setContextLost] = useState(false);
+  // [PvP Móvil] Mostrar controles táctiles en móvil, APK horizontal o ventana estrecha
+  const [isTouchMode, setIsTouchMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      'ontouchstart' in window ||
+      navigator.maxTouchPoints > 0 ||
+      window.matchMedia('(pointer: coarse)').matches ||
+      window.innerWidth <= 920
+    );
+  });
   const [debugSettings, setDebugSettings] = useState<DebugSettings>({
     dprScale: 1.0,
     shadowsEnabled: true,
     fogDistance: 245,
   });
+
+  useEffect(() => {
+    const check = () => {
+      setIsTouchMode(
+        'ontouchstart' in window ||
+          navigator.maxTouchPoints > 0 ||
+          window.matchMedia('(pointer: coarse)').matches ||
+          window.innerWidth <= 920
+      );
+    };
+    window.addEventListener('resize', check);
+    return () => window.removeEventListener('resize', check);
+  }, []);
 
   // Refs for latest profile inside socket callbacks without re-initializing WebGL
   const playerNameRef = useRef(playerName);
@@ -327,17 +361,16 @@ export default function App() {
         <>
           <GameHUD
             hud={hud}
+            isTouchMode={isTouchMode}
             room={currentRoom}
             players={players}
             localPlayerId={localPlayerId}
             pingMs={pingMs}
             killFeed={killFeed}
-            vehicle={vehicle}
             muted={muted}
             debugSettings={debugSettings}
             onDebugChange={handleDebugChange}
             onToggleMute={handleToggleMute}
-            onOpenGarage={handleOpenGarage}
             onOpenRooms={() => {
               setRoomError(null);
               netRef.current?.send({ type: 'list_rooms' });
@@ -349,10 +382,22 @@ export default function App() {
               engineRef.current?.setViewMode('title');
               setScreen('paused');
             }}
+            onToggleOnFoot={() => engineRef.current?.toggleOnFoot()}
           />
+          {/* [PvP Móvil] Joystick analógico 360° + giro libre derecho + botones separados */}
           <TouchControls
+            visible={isTouchMode}
+            adsActive={hud.adsActive}
+            slideCooldownRatio={hud.slideCooldownRatio}
+            ammo={hud.ammo}
+            magSize={hud.magSize}
+            reloading={hud.reloading}
             onTouchChange={(partial) => engineRef.current?.setTouchInput(partial)}
-            onMineDrop={() => engineRef.current?.triggerMineDrop()}
+            onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
+            onToggleAds={() => engineRef.current?.toggleAds()}
+            onSlide={() => engineRef.current?.triggerSlide()}
+            onJump={() => engineRef.current?.triggerJump()}
+            onReload={() => engineRef.current?.triggerReload()}
           />
         </>
       )}

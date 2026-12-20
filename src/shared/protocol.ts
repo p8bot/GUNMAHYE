@@ -192,6 +192,8 @@ export interface PlayerNetState {
   deaths: number;
   score: number;
   boostActive: boolean;
+  onFoot?: boolean;
+  stance?: 'stand' | 'crouch' | 'slide';
   vehicle: VehicleConfig;
 }
 
@@ -254,7 +256,7 @@ export type ClientMessage =
   | { type: 'join_room'; code: string; playerName: string; vehicle: VehicleConfig }
   | { type: 'leave_room' }
   | { type: 'update_profile'; playerName: string; vehicle: VehicleConfig }
-  | { type: 'player_state'; x: number; y: number; z: number; yaw: number; pitch: number; roll: number; vx: number; vy: number; vz: number; steer: number; speed: number; nitro: number; boostActive: boolean }
+  | { type: 'player_state'; x: number; y: number; z: number; yaw: number; pitch: number; roll: number; vx: number; vy: number; vz: number; steer: number; speed: number; nitro: number; boostActive: boolean; onFoot?: boolean; stance?: 'stand' | 'crouch' | 'slide' }
   | { type: 'fire'; weapon: WeaponId | 'mine'; x: number; y: number; z: number; dx: number; dy: number; dz: number }
   | { type: 'ram_hit'; targetId: string; isDrone: boolean; damage: number; ix: number; iy: number; iz: number }
   | { type: 'pickup_claim'; pickupId: string }

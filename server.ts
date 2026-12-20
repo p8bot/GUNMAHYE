@@ -233,6 +233,8 @@ function serializePlayer(p: ServerPlayer): PlayerNetState {
     deaths: p.deaths,
     score: p.score,
     boostActive: p.boostActive,
+    onFoot: p.onFoot ?? false,
+    stance: p.stance ?? 'stand',
     vehicle: p.vehicle,
   };
 }
@@ -783,6 +785,8 @@ async function startServer() {
         player.speed = clamp(msg.speed, 90);
         player.nitro = Math.max(0, Math.min(100, Number.isFinite(msg.nitro) ? msg.nitro : player.nitro));
         player.boostActive = Boolean(msg.boostActive);
+        player.onFoot = Boolean(msg.onFoot);
+        player.stance = msg.stance === 'crouch' || msg.stance === 'slide' ? msg.stance : 'stand';
         return;
       }
 
