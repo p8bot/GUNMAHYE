@@ -89,6 +89,7 @@ export interface AnimRig {
   triggerMuzzleFlash: (scaleMult?: number) => void;
   setWeaponStyle: (style: 'rifle' | 'shotgun' | 'smg') => void;
   setColors: (colors: Partial<AnimRigColors>) => void;
+  setHeadVisible: (visible: boolean) => void;
   applyPose: (pose: AnimPose, dt: number) => void;
   dispose: () => void;
 }
@@ -463,7 +464,12 @@ export function createAnimRig(contactShadowTex: THREE.CanvasTexture, initialColo
       if (colors.skin) skinMat.color.set(colors.skin);
       if (colors.blade) bladeMat.color.set(colors.blade);
     },
+    setHeadVisible(visible: boolean) {
+      headPivot.visible = visible;
+    },
     applyPose(p: AnimPose, dt: number) {
+      // Garantiza que la raíz no se rote dos veces: solo lowerBodyPivot aplica moveYaw
+      root.rotation.set(0, 0, 0);
       if (flashTimer > 0) {
         flashTimer -= dt;
         if (flashTimer <= 0) muzzleFlash.visible = false;

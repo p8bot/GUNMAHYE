@@ -91,6 +91,7 @@ interface Tracer {
 const _camDesired = new THREE.Vector3();
 const _camTarget = new THREE.Vector3();
 const _camPivot = new THREE.Vector3();
+const _camHeadCenter = new THREE.Vector3();
 const _camPullDir = new THREE.Vector3();
 const _muzzlePos = new THREE.Vector3();
 const _grappleHandPos = new THREE.Vector3();
@@ -401,30 +402,36 @@ export class PlaygroundEngine {
     this.tracers = [];
 
     // 5. Reposicionar jugador y bots en spawns despejados del nuevo mapa
+    // NOTA: rig.root.rotation debe quedar siempre en (0,0,0); el yaw lo aplica lowerBodyPivot en animRig.
     this.movement.resetAt(def.playerSpawn.x, def.playerSpawn.y, def.playerSpawn.z, def.playerSpawn.yaw);
     this.aimYaw = def.playerSpawn.yaw;
     this.aimPitch = 0.04;
     this.rig.root.position.set(this.movement.x, this.movement.y, this.movement.z);
-    this.rig.root.rotation.set(0, def.playerSpawn.yaw, 0);
+    this.rig.root.rotation.set(0, 0, 0);
+    this.rig.setHeadVisible(true);
     this.bots.resetAll(this.movement.x, this.movement.z);
 
-    // 6. Reubicar cámara detrás del nuevo spawn para mostrar el mapa recién cargado al instante
-    const fx = -Math.sin(this.aimYaw);
-    const fz = -Math.cos(this.aimYaw);
-    const rx = Math.cos(this.aimYaw);
-    const rz = -Math.sin(this.aimYaw);
-    this.camera.position.set(
-      this.movement.x - fx * this.camBack + rx * this.camShoulder,
-      this.movement.y + this.camHeight,
-      this.movement.z - fz * this.camBack + rz * this.camShoulder
-    );
-    this.camera.lookAt(
-      this.movement.x + fx * 10,
-      this.movement.y + 1.4,
-      this.movement.z + fz * 10
-    );
+    // 6. Reubicar cámara detrás del nuevo spawn con la misma base (+sin, +cos) que movementController
+    this.snapCameraBehindSpawn();
 
     this.emitHud();
+  }
+
+  private snapCameraBehindSpawn() {
+    const fwdX = Math.sin(this.aimYaw);
+    const fwdZ = Math.cos(this.aimYaw);
+    const rightX = -Math.cos(this.aimYaw);
+    const rightZ = Math.sin(this.aimYaw);
+    this.camera.position.set(
+      this.movement.x - fwdX * this.camBack + rightX * this.camShoulder,
+      this.movement.y + this.camHeight,
+      this.movement.z - fwdZ * this.camBack + rightZ * this.camShoulder
+    );
+    this.camera.lookAt(
+      this.movement.x + fwdX * 14 + rightX * this.camShoulder,
+      this.movement.y + 1.48,
+      this.movement.z + fwdZ * 14 + rightZ * this.camShoulder
+    );
   }
 
   public setGrappleConfig(partial: Partial<GrappleConfig>) {
@@ -454,6 +461,7 @@ export class PlaygroundEngine {
   }
 
   public setMode(nextMode: AppScreenMode) {
+    const prevMode = this.mode;
     this.mode = nextMode;
     this.paused = nextMode !== 'playing';
     if (this.paused) {
@@ -462,6 +470,11 @@ export class PlaygroundEngine {
       this.mouseAdsHeld = false;
       this.isDragging = false;
       this.touch = { moveX: 0, moveY: 0, sprint: false, fire: false, slideHeld: false, ads: false };
+    } else if (prevMode === 'menu') {
+      // Al salir del menú principal al combate, ubicar cámara directo detrás de la espalda (sin atravesar la cabeza)
+      this.rig.root.rotation.set(0, 0, 0);
+      this.rig.setHeadVisible(true);
+      this.snapCameraBehindSpawn();
     }
     this.emitHud();
   }
@@ -674,6 +687,9 @@ export class PlaygroundEngine {
     this.camRoll = 0;
     this.camLandDip = 0;
     this.fovKick = 0;
+    this.rig.root.rotation.set(0, 0, 0);
+    this.rig.setHeadVisible(true);
+    this.snapCameraBehindSpawn();
   }
 
   // ---- Disparo con raycast unificado contra paredes, coberturas, rampas y bots ----
@@ -945,6 +961,7 @@ export class PlaygroundEngine {
         { adsBlend: this.menuFocusCharacter ? 0.35 : 0.05, recoilImpulse: 0, hitImpulse: 0, hitFlash: 0 }
       );
       this.rig.root.position.set(this.movement.x, this.movement.y, this.movement.z);
+      this.rig.setHeadVisible(true);
       this.rig.applyPose(idlePose, dt);
 
       const radius = this.menuFocusCharacter ? 3.15 : 5.4;
@@ -1229,32 +1246,74 @@ export class PlaygroundEngine {
     const sx = this.camShake > 0.005 ? (Math.random() - 0.5) * this.camShake * 0.35 : 0;
     const sy = this.camShake > 0.005 ? (Math.random() - 0.5) * this.camShake * 0.32 : 0;
 
-    _camPivot.set(
-      move.x + rightX * (this.camShoulder * 0.45),
-      move.y + 1.52 + slideDrop * 0.55,
-      move.z + rightZ * (this.camShoulder * 0.45)
-    );
+    // Centro real de la cabeza/cuello para garantizar despeje mínimo sin clipping
+    const headBaseY = move.y + 1.56 + slideDrop * 0.52;
+    _camHeadCenter.set(move.x, headBaseY, move.z);
+
+    // 1. Verificar que el pivote de hombro no quede dentro de una pared lateral
+    const shoulderOffset = this.camShoulder * 0.45;
+    _camPivot.set(move.x + rightX * shoulderOffset, headBaseY, move.z + rightZ * shoulderOffset);
+    _camPullDir.subVectors(_camPivot, _camHeadCenter);
+    const pivotDist = _camPullDir.length();
+    if (pivotDist > 0.05) {
+      _camPullDir.divideScalar(pivotDist);
+      const sideHit = raycastUnified(_camHeadCenter, _camPullDir, pivotDist + 0.25, [], true);
+      if (sideHit.hit) {
+        const clampedPivot = Math.max(0.0, sideHit.distance - 0.28);
+        _camPivot.copy(_camHeadCenter).addScaledVector(_camPullDir, clampedPivot);
+      }
+    }
+
+    // 2. Posición ideal detrás de la espalda del personaje (-fwd) y ligeramente a la derecha
     _camDesired.set(
       move.x - fwdX * this.camBack + rightX * (this.camShoulder + bobX),
-      Math.max(move.groundY + 0.65, move.y + this.camHeight - fwdY * this.camBack * 0.72 + bobY),
+      Math.max(move.groundY + 0.72, move.y + this.camHeight - fwdY * this.camBack * 0.72 + bobY),
       move.z - fwdZ * this.camBack + rightZ * (this.camShoulder + bobX)
     );
 
-    // Pull-in automático de cámara TPS si una pared/cobertura queda entre jugador y cámara
+    // 3. Pull-in real por raycast contra worldColliders (paredes, cajas, columnas, rampas)
+    let hitWallBehind = false;
     _camPullDir.subVectors(_camDesired, _camPivot);
     const desiredDist = _camPullDir.length();
-    if (desiredDist > 0.25) {
+    if (desiredDist > 0.2) {
       _camPullDir.divideScalar(desiredDist);
       const wallHit = raycastUnified(_camPivot, _camPullDir, desiredDist, [], true);
       if (wallHit.hit) {
-        const safeDist = Math.max(0.55, wallHit.distance - 0.28);
+        hitWallBehind = true;
+        const safeDist = Math.max(0.85, wallHit.distance - 0.34);
         _camDesired.copy(_camPivot).addScaledVector(_camPullDir, safeDist);
       }
     }
 
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, smooth + 2, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, smooth + 1, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, smooth + 2, dt);
+    // 4. Despeje mínimo sobre la cabeza/hombro si una pared obliga a acercar demasiado la cámara
+    const distDesiredToHead = _camDesired.distanceTo(_camHeadCenter);
+    if (distDesiredToHead < 1.38) {
+      const squeeze = THREE.MathUtils.clamp((1.38 - distDesiredToHead) / 0.55, 0, 1);
+      _camDesired.y += 0.42 + squeeze * 0.36;
+      const dxH = _camDesired.x - _camHeadCenter.x;
+      const dzH = _camDesired.z - _camHeadCenter.z;
+      const hLen = Math.hypot(dxH, dzH);
+      const minHoriz = 1.12;
+      if (hLen < minHoriz && hLen > 0.01 && !hitWallBehind) {
+        const push = minHoriz / hLen;
+        _camDesired.x = _camHeadCenter.x + dxH * push;
+        _camDesired.z = _camHeadCenter.z + dzH * push;
+      }
+    }
+
+    // Pull-in instantáneo/rápido al acercarse a pared para no atravesarla; suave al alejarse
+    const curDist = this.camera.position.distanceTo(_camPivot);
+    const targetDist = _camDesired.distanceTo(_camPivot);
+    const posLambda = hitWallBehind || targetDist < curDist ? 26 : smooth + 2;
+
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, posLambda, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, posLambda, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, posLambda, dt);
+
+    // 5. Salvaguarda final: si aun así queda atrapada en un rincón pegado a la nuca (< 0.96m),
+    //    oculta temporalmente la cabeza para evitar que tape la pantalla.
+    const finalHeadDist = this.camera.position.distanceTo(_camHeadCenter);
+    this.rig.setHeadVisible(finalHeadDist >= 0.96);
 
     const lookY = move.y + 1.48 + slideDrop * 0.55 - this.camLandDip * 0.4;
     _camTarget.set(
