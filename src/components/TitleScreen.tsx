@@ -44,10 +44,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       <div className="flex items-center justify-between gap-4">
         <div className="pointer-events-auto flex items-center gap-3 text-xs font-medium text-slate-200">
           <span className="font-mono-tabular uppercase tracking-wider text-slate-300">
-            {connStatus === 'connected' ? 'LAN Ready' : connStatus === 'connecting' ? 'Connecting' : 'Reconnecting'}
+            {connStatus === 'connected'
+              ? 'LAN Ready'
+              : connStatus === 'connecting'
+                ? 'Conectando...'
+                : 'Modo Local · 1v1 Bot'}
           </span>
           <span aria-hidden="true" className="text-slate-400">·</span>
-          <span className="font-mono-tabular text-slate-300">{roomCount} Salas Activas</span>
+          <span className="font-mono-tabular text-slate-300">
+            {connStatus === 'connected' ? `${roomCount} Salas Activas` : 'Listo para jugar'}
+          </span>
         </div>
 
         <button
@@ -127,8 +133,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <button
               type="button"
               onClick={onQuickPlay}
-              disabled={connStatus !== 'connected'}
-              className="flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#ff6a1a] px-6 py-3 font-display text-sm font-bold tracking-wide text-white transition hover:bg-[#ff7d38] disabled:opacity-50"
+              className="flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#ff6a1a] px-6 py-3 font-display text-sm font-bold tracking-wide text-white shadow-lg transition hover:bg-[#ff7d38] active:scale-95"
             >
               <Play className="h-4 w-4 fill-current" />
               Jugar Ahora
@@ -167,9 +172,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
       </div>
 
-      {/* Single flat control hint line */}
-      <div className="text-xs font-medium tracking-wide text-slate-200/90">
-        WASD Conducir · Shift Nitro · Space Derrape · Click / F Disparar · E Mina · R Reiniciar
+      {/* Single flat control hint line (desktop only) */}
+      <div className="hidden text-xs font-medium tracking-wide text-slate-200/90 md:block">
+        WASD Mover · Q ADS · C Slide · Space Salto · R Recargar · G Auto/A Pie
       </div>
     </div>
   );

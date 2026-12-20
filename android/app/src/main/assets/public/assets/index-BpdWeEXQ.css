@@ -1995,10 +1995,6 @@
     color: var(--color-slate-400);
   }
 
-  .disabled\:opacity-50:disabled {
-    opacity: .5;
-  }
-
   @media (min-width: 40rem) {
     .sm\:col-span-2 {
       grid-column: span 2 / span 2;
@@ -2034,6 +2030,10 @@
   }
 
   @media (min-width: 48rem) {
+    .md\:block {
+      display: block;
+    }
+
     .md\:w-88 {
       width: calc(var(--spacing) * 88);
     }

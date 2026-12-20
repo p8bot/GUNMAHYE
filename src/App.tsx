@@ -231,16 +231,28 @@ export default function App() {
 
   const handleQuickPlay = useCallback(() => {
     const net = netRef.current;
-    if (!net) return;
     engineRef.current?.sound.unlock();
-    const targetCode = rooms[0]?.code || 'SOL01';
-    net.send({
-      type: 'join_room',
-      code: targetCode,
-      playerName: playerNameRef.current,
-      vehicle: vehicleRef.current,
-    });
-  }, [rooms]);
+    if (net && connStatus === 'connected') {
+      const targetCode = rooms[0]?.code || 'SOL01';
+      net.send({
+        type: 'join_room',
+        code: targetCode,
+        playerName: playerNameRef.current,
+        vehicle: vehicleRef.current,
+      });
+      return;
+    }
+    // Modo local inmediato (APK / sin servidor LAN): entra directo al 1v1 contra VEX [BOT]
+    setRoomError(null);
+    setCurrentRoom(null);
+    setPlayers([]);
+    setKillFeed([]);
+    setShowRooms(false);
+    setScreen('playing');
+    engineRef.current?.setLocalProfile(playerNameRef.current, vehicleRef.current);
+    engineRef.current?.setViewMode('playing');
+    engineRef.current?.triggerRespawn();
+  }, [rooms, connStatus]);
 
   const handleCreateRoom = useCallback((name: string, mode: GameModeId, maxPlayers: number) => {
     engineRef.current?.sound.unlock();

@@ -55045,16 +55045,16 @@ var TitleScreen = ({ playerName, onNameChange, vehicle, connStatus, roomCount, m
 					children: [
 						/* @__PURE__ */ import_jsx_runtime.jsx("span", {
 							className: "font-mono-tabular uppercase tracking-wider text-slate-300",
-							children: connStatus === "connected" ? "LAN Ready" : connStatus === "connecting" ? "Connecting" : "Reconnecting"
+							children: connStatus === "connected" ? "LAN Ready" : connStatus === "connecting" ? "Conectando..." : "Modo Local · 1v1 Bot"
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsx("span", {
 							"aria-hidden": "true",
 							className: "text-slate-400",
 							children: "·"
 						}),
-						/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+						/* @__PURE__ */ import_jsx_runtime.jsx("span", {
 							className: "font-mono-tabular text-slate-300",
-							children: [roomCount, " Salas Activas"]
+							children: connStatus === "connected" ? `${roomCount} Salas Activas` : "Listo para jugar"
 						})
 					]
 				}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
@@ -55144,8 +55144,7 @@ var TitleScreen = ({ playerName, onNameChange, vehicle, connStatus, roomCount, m
 								/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 									type: "button",
 									onClick: onQuickPlay,
-									disabled: connStatus !== "connected",
-									className: "flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#ff6a1a] px-6 py-3 font-display text-sm font-bold tracking-wide text-white transition hover:bg-[#ff7d38] disabled:opacity-50",
+									className: "flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#ff6a1a] px-6 py-3 font-display text-sm font-bold tracking-wide text-white shadow-lg transition hover:bg-[#ff7d38] active:scale-95",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx(Play, { className: "h-4 w-4 fill-current" }), "Jugar Ahora"]
 								}),
 								/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
@@ -55189,8 +55188,8 @@ var TitleScreen = ({ playerName, onNameChange, vehicle, connStatus, roomCount, m
 				})]
 			}),
 			/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-				className: "text-xs font-medium tracking-wide text-slate-200/90",
-				children: "WASD Conducir · Shift Nitro · Space Derrape · Click / F Disparar · E Mina · R Reiniciar"
+				className: "hidden text-xs font-medium tracking-wide text-slate-200/90 md:block",
+				children: "WASD Mover · Q ADS · C Slide · Space Salto · R Recargar · G Auto/A Pie"
 			})
 		]
 	});
@@ -56442,16 +56441,27 @@ function App() {
 	}, []);
 	const handleQuickPlay = import_react.useCallback(() => {
 		const net = netRef.current;
-		if (!net) return;
 		engineRef.current?.sound.unlock();
-		const targetCode = rooms[0]?.code || "SOL01";
-		net.send({
-			type: "join_room",
-			code: targetCode,
-			playerName: playerNameRef.current,
-			vehicle: vehicleRef.current
-		});
-	}, [rooms]);
+		if (net && connStatus === "connected") {
+			const targetCode = rooms[0]?.code || "SOL01";
+			net.send({
+				type: "join_room",
+				code: targetCode,
+				playerName: playerNameRef.current,
+				vehicle: vehicleRef.current
+			});
+			return;
+		}
+		setRoomError(null);
+		setCurrentRoom(null);
+		setPlayers([]);
+		setKillFeed([]);
+		setShowRooms(false);
+		setScreen("playing");
+		engineRef.current?.setLocalProfile(playerNameRef.current, vehicleRef.current);
+		engineRef.current?.setViewMode("playing");
+		engineRef.current?.triggerRespawn();
+	}, [rooms, connStatus]);
 	const handleCreateRoom = import_react.useCallback((name, mode, maxPlayers) => {
 		engineRef.current?.sound.unlock();
 		netRef.current?.send({
