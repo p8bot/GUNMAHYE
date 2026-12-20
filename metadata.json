@@ -1,0 +1,6 @@
+{
+  "name": "Torque Bay",
+  "description": "Arcade 3D LAN multiplayer vehicle sandbox with real-time rooms, PvP combat, procedural city visuals, and customizable rides.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

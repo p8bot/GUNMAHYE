@@ -1,0 +1,13 @@
+{
+	"appId": "com.torquebay.game",
+	"appName": "Torque Bay",
+	"webDir": "dist",
+	"server": {
+		"cleartext": true,
+		"androidScheme": "http"
+	},
+	"android": {
+		"allowMixedContent": true,
+		"backgroundColor": "#0e1522"
+	}
+}

@@ -1,0 +1,933 @@
+import express from 'express';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocketServer, WebSocket } from 'ws';
+import type {
+  ClientMessage,
+  DroneNetState,
+  GameModeId,
+  KillFeedEntry,
+  PickupNetState,
+  PlayerNetState,
+  ProjectileNetState,
+  RoomSummary,
+  ServerMessage,
+  VehicleConfig,
+  WeaponId,
+} from './src/shared/protocol.ts';
+import { CHASSIS_CATALOG, DEFAULT_VEHICLE_CONFIG, WEAPON_CATALOG } from './src/shared/protocol.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const TICK_RATE = 20;
+const DT = 1 / TICK_RATE;
+const ARENA_LIMIT = 128;
+
+interface ServerPlayer extends PlayerNetState {
+  socket: WebSocket;
+  lastFireAt: number;
+  lastMineAt: number;
+  overchargeUntil: number;
+}
+
+interface ServerProjectile extends ProjectileNetState {
+  damage: number;
+  radius: number;
+}
+
+interface ServerDrone extends DroneNetState {
+  homeX: number;
+  homeZ: number;
+  orbitRadius: number;
+  orbitAngle: number;
+  orbitSpeed: number;
+  respawnAt: number;
+}
+
+interface ServerRoom {
+  code: string;
+  name: string;
+  mode: GameModeId;
+  maxPlayers: number;
+  createdAt: number;
+  players: Map<string, ServerPlayer>;
+  projectiles: Map<string, ServerProjectile>;
+  pickups: Map<string, PickupNetState>;
+  drones: Map<string, ServerDrone>;
+  killFeed: KillFeedEntry[];
+  persistent: boolean;
+}
+
+const SPAWN_POINTS = [
+  { x: 0, z: 36, yaw: Math.PI },
+  { x: 36, z: 0, yaw: -Math.PI / 2 },
+  { x: 0, z: -36, yaw: 0 },
+  { x: -36, z: 0, yaw: Math.PI / 2 },
+  { x: 64, z: 64, yaw: -Math.PI * 0.75 },
+  { x: -64, z: 64, yaw: Math.PI * 0.75 },
+  { x: 64, z: -64, yaw: -Math.PI * 0.25 },
+  { x: -64, z: -64, yaw: Math.PI * 0.25 },
+];
+
+const PICKUP_LAYOUT: Array<{ id: string; type: 'repair' | 'nitro' | 'overcharge'; x: number; z: number }> = [
+  { id: 'pk-1', type: 'repair', x: 0, z: 0 },
+  { id: 'pk-2', type: 'nitro', x: 24, z: 0 },
+  { id: 'pk-3', type: 'nitro', x: -24, z: 0 },
+  { id: 'pk-4', type: 'overcharge', x: 0, z: 24 },
+  { id: 'pk-5', type: 'overcharge', x: 0, z: -24 },
+  { id: 'pk-6', type: 'repair', x: 58, z: 0 },
+  { id: 'pk-7', type: 'repair', x: -58, z: 0 },
+  { id: 'pk-8', type: 'nitro', x: 0, z: 58 },
+  { id: 'pk-9', type: 'nitro', x: 0, z: -58 },
+  { id: 'pk-10', type: 'repair', x: 58, z: 58 },
+  { id: 'pk-11', type: 'repair', x: -58, z: -58 },
+  { id: 'pk-12', type: 'overcharge', x: 58, z: -58 },
+  { id: 'pk-13', type: 'overcharge', x: -58, z: 58 },
+];
+
+const DRONE_LAYOUT = [
+  { id: 'drone-1', label: 'Target 01', x: 18, z: -18, r: 16, speed: 0.48 },
+  { id: 'drone-2', label: 'Target 02', x: -20, z: 18, r: 18, speed: -0.42 },
+  { id: 'drone-3', label: 'Target 03', x: 48, z: 48, r: 22, speed: 0.36 },
+  { id: 'drone-4', label: 'Target 04', x: -48, z: -48, r: 22, speed: -0.38 },
+];
+
+let idSeq = 1;
+const nextId = (prefix: string) => `${prefix}-${idSeq++}-${Math.random().toString(36).slice(2, 6)}`;
+
+function makeRoomCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 5; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+const rooms = new Map<string, ServerRoom>();
+const clientRoom = new Map<string, string>();
+const allSockets = new Map<string, WebSocket>();
+
+function createPickupsMap(): Map<string, PickupNetState> {
+  const map = new Map<string, PickupNetState>();
+  for (const p of PICKUP_LAYOUT) {
+    map.set(p.id, {
+      id: p.id,
+      type: p.type,
+      x: p.x,
+      y: 1.0,
+      z: p.z,
+      active: true,
+      respawnAt: 0,
+    });
+  }
+  return map;
+}
+
+function createDronesMap(): Map<string, ServerDrone> {
+  const map = new Map<string, ServerDrone>();
+  for (const d of DRONE_LAYOUT) {
+    map.set(d.id, {
+      id: d.id,
+      label: d.label,
+      x: d.x + d.r,
+      y: 1.15,
+      z: d.z,
+      yaw: 0,
+      hp: 80,
+      maxHp: 80,
+      alive: true,
+      hitFlash: 0,
+      homeX: d.x,
+      homeZ: d.z,
+      orbitRadius: d.r,
+      orbitAngle: Math.random() * Math.PI * 2,
+      orbitSpeed: d.speed,
+      respawnAt: 0,
+    });
+  }
+  return map;
+}
+
+function createRoom(name: string, mode: GameModeId, maxPlayers: number, forcedCode?: string, persistent = false): ServerRoom {
+  let code = forcedCode || makeRoomCode();
+  while (rooms.has(code)) {
+    code = makeRoomCode();
+  }
+  const room: ServerRoom = {
+    code,
+    name: name.trim().slice(0, 28) || 'Torque Bay Arena',
+    mode,
+    maxPlayers: Math.max(2, Math.min(16, maxPlayers || 8)),
+    createdAt: Date.now(),
+    players: new Map(),
+    projectiles: new Map(),
+    pickups: createPickupsMap(),
+    drones: createDronesMap(),
+    killFeed: [],
+    persistent,
+  };
+  rooms.set(code, room);
+  return room;
+}
+
+// Always keep two welcoming public LAN rooms ready
+createRoom('Costa Central PvP', 'deathmatch', 10, 'SOL01', true);
+createRoom('Libre Torque Bay', 'freeroam', 12, 'BAY02', true);
+
+function sanitizeVehicle(raw?: Partial<VehicleConfig>): VehicleConfig {
+  const validChassis = ['strider', 'bison', 'viper', 'titan'];
+  const validSpoilers = ['none', 'lip', 'gt', 'twin'];
+  const validWeapons = ['autocannon', 'rockets', 'mortar'];
+  const validWheels = ['alloy', 'offroad', 'deepdish'];
+  const validFinishes = ['gloss', 'metallic', 'matte'];
+
+  const colorOk = (val: unknown, fallback: string) =>
+    typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val) ? val : fallback;
+
+  return {
+    chassis: raw?.chassis && validChassis.includes(raw.chassis) ? raw.chassis : DEFAULT_VEHICLE_CONFIG.chassis,
+    paintColor: colorOk(raw?.paintColor, DEFAULT_VEHICLE_CONFIG.paintColor),
+    accentColor: colorOk(raw?.accentColor, DEFAULT_VEHICLE_CONFIG.accentColor),
+    finish: raw?.finish && validFinishes.includes(raw.finish) ? raw.finish : DEFAULT_VEHICLE_CONFIG.finish,
+    spoiler: raw?.spoiler && validSpoilers.includes(raw.spoiler) ? raw.spoiler : DEFAULT_VEHICLE_CONFIG.spoiler,
+    weapon: raw?.weapon && validWeapons.includes(raw.weapon) ? raw.weapon : DEFAULT_VEHICLE_CONFIG.weapon,
+    wheels: raw?.wheels && validWheels.includes(raw.wheels) ? raw.wheels : DEFAULT_VEHICLE_CONFIG.wheels,
+    underglowColor:
+      typeof raw?.underglowColor === 'string' && (raw.underglowColor === '' || /^#[0-9a-fA-F]{6}$/.test(raw.underglowColor))
+        ? raw.underglowColor
+        : DEFAULT_VEHICLE_CONFIG.underglowColor,
+  };
+}
+
+function sanitizeName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Driver';
+  const cleaned = raw.trim().replace(/[^\w\s-]/g, '').slice(0, 16);
+  return cleaned || 'Driver';
+}
+
+function serializePlayer(p: ServerPlayer): PlayerNetState {
+  return {
+    id: p.id,
+    name: p.name,
+    x: p.x,
+    y: p.y,
+    z: p.z,
+    yaw: p.yaw,
+    pitch: p.pitch,
+    roll: p.roll,
+    vx: p.vx,
+    vy: p.vy,
+    vz: p.vz,
+    steer: p.steer,
+    speed: p.speed,
+    hp: Math.round(p.hp),
+    maxHp: p.maxHp,
+    nitro: Math.round(p.nitro),
+    alive: p.alive,
+    respawnTimer: p.respawnTimer,
+    kills: p.kills,
+    deaths: p.deaths,
+    score: p.score,
+    boostActive: p.boostActive,
+    vehicle: p.vehicle,
+  };
+}
+
+function serializeRoom(room: ServerRoom): RoomSummary {
+  return {
+    code: room.code,
+    name: room.name,
+    mode: room.mode,
+    playerCount: room.players.size,
+    maxPlayers: room.maxPlayers,
+    createdAt: room.createdAt,
+  };
+}
+
+function listRooms(): RoomSummary[] {
+  return Array.from(rooms.values()).map(serializeRoom);
+}
+
+function sendJson(ws: WebSocket, msg: ServerMessage) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+function broadcastRoom(room: ServerRoom, msg: ServerMessage, excludeId?: string) {
+  const payload = JSON.stringify(msg);
+  for (const player of room.players.values()) {
+    if (player.id === excludeId) continue;
+    if (player.socket.readyState === WebSocket.OPEN) {
+      player.socket.send(payload);
+    }
+  }
+}
+
+function broadcastRoomList() {
+  const payload = JSON.stringify({ type: 'room_list', rooms: listRooms() } satisfies ServerMessage);
+  for (const ws of allSockets.values()) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(payload);
+    }
+  }
+}
+
+function pushKillFeed(room: ServerRoom, killerName: string, victimName: string, cause: string) {
+  const entry: KillFeedEntry = {
+    id: nextId('kf'),
+    killerName,
+    victimName,
+    cause,
+    ts: Date.now(),
+  };
+  room.killFeed.unshift(entry);
+  if (room.killFeed.length > 6) room.killFeed.pop();
+  broadcastRoom(room, { type: 'kill_feed', entry });
+}
+
+function pickSpawn(indexHint = 0) {
+  const idx = (indexHint + Math.floor(Math.random() * SPAWN_POINTS.length)) % SPAWN_POINTS.length;
+  return SPAWN_POINTS[idx];
+}
+
+function leaveCurrentRoom(playerId: string) {
+  const code = clientRoom.get(playerId);
+  if (!code) return;
+  clientRoom.delete(playerId);
+  const room = rooms.get(code);
+  if (!room) return;
+  room.players.delete(playerId);
+  broadcastRoom(room, { type: 'player_left', playerId });
+  if (room.players.size === 0 && !room.persistent) {
+    rooms.delete(code);
+  }
+  broadcastRoomList();
+}
+
+function applyDamageToPlayer(
+  room: ServerRoom,
+  target: ServerPlayer,
+  attackerId: string,
+  amount: number,
+  cause: string,
+  ix: number,
+  iy: number,
+  iz: number
+) {
+  if (!target.alive) return;
+  const dmg = Math.max(0, Math.min(180, amount));
+  target.hp = Math.max(0, target.hp - dmg);
+  const killed = target.hp <= 0;
+
+  broadcastRoom(room, {
+    type: 'damage_event',
+    targetId: target.id,
+    attackerId,
+    amount: Math.round(dmg),
+    isDrone: false,
+    killed,
+    ix,
+    iy,
+    iz,
+  });
+
+  if (killed) {
+    target.alive = false;
+    target.respawnTimer = 3.0;
+    target.deaths += 1;
+    const attacker = room.players.get(attackerId);
+    if (attacker && attacker.id !== target.id) {
+      attacker.kills += 1;
+      attacker.score += 100;
+    }
+    pushKillFeed(room, attacker ? attacker.name : 'Arena', target.name, cause);
+    broadcastRoom(room, {
+      type: 'explosion',
+      x: target.x,
+      y: target.y + 1,
+      z: target.z,
+      radius: 9,
+      cause: 'KO',
+      ownerId: attackerId,
+    });
+  }
+}
+
+function applyDamageToDrone(
+  room: ServerRoom,
+  drone: ServerDrone,
+  attackerId: string,
+  amount: number,
+  cause: string,
+  ix: number,
+  iy: number,
+  iz: number
+) {
+  if (!drone.alive) return;
+  drone.hp = Math.max(0, drone.hp - amount);
+  drone.hitFlash = 0.2;
+  const killed = drone.hp <= 0;
+
+  broadcastRoom(room, {
+    type: 'damage_event',
+    targetId: drone.id,
+    attackerId,
+    amount: Math.round(amount),
+    isDrone: true,
+    killed,
+    ix,
+    iy,
+    iz,
+  });
+
+  if (killed) {
+    drone.alive = false;
+    drone.respawnAt = Date.now() + 7000;
+    const attacker = room.players.get(attackerId);
+    if (attacker) {
+      attacker.score += 40;
+      pushKillFeed(room, attacker.name, drone.label, cause);
+    }
+    broadcastRoom(room, {
+      type: 'explosion',
+      x: drone.x,
+      y: drone.y + 0.8,
+      z: drone.z,
+      radius: 6.5,
+      cause: 'DRONE',
+      ownerId: attackerId,
+    });
+  }
+}
+
+function joinRoom(ws: WebSocket, playerId: string, room: ServerRoom, playerName: string, rawVehicle?: VehicleConfig) {
+  if (room.players.size >= room.maxPlayers) {
+    sendJson(ws, { type: 'room_error', message: 'La sala está llena.' });
+    return;
+  }
+
+  leaveCurrentRoom(playerId);
+
+  const vehicle = sanitizeVehicle(rawVehicle);
+  const stats = CHASSIS_CATALOG[vehicle.chassis];
+  const spawn = pickSpawn(room.players.size);
+
+  const player: ServerPlayer = {
+    id: playerId,
+    name: sanitizeName(playerName),
+    x: spawn.x,
+    y: 0,
+    z: spawn.z,
+    yaw: spawn.yaw,
+    pitch: 0,
+    roll: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    steer: 0,
+    speed: 0,
+    hp: stats.maxHp,
+    maxHp: stats.maxHp,
+    nitro: 100,
+    alive: true,
+    respawnTimer: 0,
+    kills: 0,
+    deaths: 0,
+    score: 0,
+    boostActive: false,
+    vehicle,
+    socket: ws,
+    lastFireAt: 0,
+    lastMineAt: 0,
+    overchargeUntil: 0,
+  };
+
+  room.players.set(playerId, player);
+  clientRoom.set(playerId, room.code);
+
+  sendJson(ws, {
+    type: 'joined_room',
+    room: serializeRoom(room),
+    players: Array.from(room.players.values()).map(serializePlayer),
+    pickups: Array.from(room.pickups.values()),
+    drones: Array.from(room.drones.values()),
+    projectiles: Array.from(room.projectiles.values()),
+    killFeed: room.killFeed,
+  });
+
+  broadcastRoom(room, { type: 'player_joined', player: serializePlayer(player) }, playerId);
+  broadcastRoomList();
+}
+
+function explodeProjectile(room: ServerRoom, proj: ServerProjectile) {
+  broadcastRoom(room, {
+    type: 'explosion',
+    x: proj.x,
+    y: proj.y,
+    z: proj.z,
+    radius: proj.radius,
+    cause: proj.weapon,
+    ownerId: proj.ownerId,
+  });
+
+  const causeLabel = proj.weapon === 'mine' ? 'Mine' : proj.weapon === 'mortar' ? 'Mortar' : 'Rocket';
+
+  for (const player of room.players.values()) {
+    if (!player.alive) continue;
+    // Slight self-damage reduction so combat feels fun
+    const dx = player.x - proj.x;
+    const dy = player.y + 0.9 - proj.y;
+    const dz = player.z - proj.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < proj.radius + 1.8) {
+      const falloff = Math.max(0.25, 1 - dist / (proj.radius + 2.5));
+      const selfMult = player.id === proj.ownerId ? 0.3 : 1;
+      const len = Math.max(0.01, Math.hypot(dx, dz));
+      applyDamageToPlayer(
+        room,
+        player,
+        proj.ownerId,
+        proj.damage * falloff * selfMult,
+        causeLabel,
+        (dx / len) * 20 * falloff,
+        10 * falloff,
+        (dz / len) * 20 * falloff
+      );
+    }
+  }
+
+  for (const drone of room.drones.values()) {
+    if (!drone.alive) continue;
+    const dist = Math.hypot(drone.x - proj.x, drone.y - proj.y, drone.z - proj.z);
+    if (dist < proj.radius + 1.8) {
+      const falloff = Math.max(0.3, 1 - dist / (proj.radius + 2.2));
+      applyDamageToDrone(room, drone, proj.ownerId, proj.damage * falloff, causeLabel, 0, 0, 0);
+    }
+  }
+}
+
+function tickRooms() {
+  const now = Date.now();
+
+  for (const room of rooms.values()) {
+    if (room.players.size === 0) continue;
+
+    // Respawn timers
+    for (const p of room.players.values()) {
+      if (!p.alive) {
+        p.respawnTimer = Math.max(0, p.respawnTimer - DT);
+        if (p.respawnTimer <= 0) {
+          const spawn = pickSpawn(Math.floor(Math.random() * SPAWN_POINTS.length));
+          p.alive = true;
+          p.hp = p.maxHp;
+          p.nitro = 100;
+          p.x = spawn.x;
+          p.y = 0;
+          p.z = spawn.z;
+          p.yaw = spawn.yaw;
+          p.vx = 0;
+          p.vy = 0;
+          p.vz = 0;
+          p.speed = 0;
+        }
+      }
+    }
+
+    // Update target drones
+    for (const d of room.drones.values()) {
+      if (d.hitFlash > 0) d.hitFlash = Math.max(0, d.hitFlash - DT);
+      if (!d.alive) {
+        if (now >= d.respawnAt) {
+          d.alive = true;
+          d.hp = d.maxHp;
+        }
+        continue;
+      }
+      d.orbitAngle += d.orbitSpeed * DT;
+      const nx = d.homeX + Math.cos(d.orbitAngle) * d.orbitRadius;
+      const nz = d.homeZ + Math.sin(d.orbitAngle) * d.orbitRadius;
+      d.yaw = Math.atan2(nx - d.x, nz - d.z);
+      d.x = nx;
+      d.z = nz;
+      d.y = 1.15 + Math.sin(now * 0.003 + d.orbitAngle * 2) * 0.12;
+    }
+
+    // Update pickups
+    for (const pk of room.pickups.values()) {
+      if (!pk.active && now >= pk.respawnAt) {
+        pk.active = true;
+      }
+    }
+
+    // Update projectiles
+    for (const [pid, proj] of room.projectiles.entries()) {
+      proj.life -= DT;
+
+      if (proj.weapon === 'mortar') {
+        proj.vy -= 26 * DT;
+      } else if (proj.weapon === 'rockets') {
+        proj.vy -= 0.8 * DT;
+      }
+
+      if (proj.weapon !== 'mine') {
+        proj.x += proj.vx * DT;
+        proj.y += proj.vy * DT;
+        proj.z += proj.vz * DT;
+      }
+
+      let remove = proj.life <= 0 || Math.abs(proj.x) > ARENA_LIMIT + 15 || Math.abs(proj.z) > ARENA_LIMIT + 15;
+      let hit = false;
+
+      if (proj.y <= 0.2 && proj.weapon !== 'mine') {
+        proj.y = 0.2;
+        if (proj.weapon === 'mortar' || proj.weapon === 'rockets') {
+          explodeProjectile(room, proj);
+          remove = true;
+        } else {
+          remove = true;
+        }
+      }
+
+      // Check player collisions
+      if (!remove) {
+        for (const p of room.players.values()) {
+          if (!p.alive) continue;
+          if (p.id === proj.ownerId && (proj.weapon === 'mine' ? proj.life > 12.6 : true)) continue;
+          const dist = Math.hypot(p.x - proj.x, p.y + 1.0 - proj.y, p.z - proj.z);
+          const hitRad = proj.weapon === 'mine' ? 2.8 : 2.35;
+          if (dist < hitRad) {
+            if (proj.weapon === 'autocannon') {
+              const spd = Math.max(1, Math.hypot(proj.vx, proj.vz));
+              applyDamageToPlayer(
+                room,
+                p,
+                proj.ownerId,
+                proj.damage,
+                'Autocannon',
+                (proj.vx / spd) * 4,
+                1.2,
+                (proj.vz / spd) * 4
+              );
+              remove = true;
+              hit = true;
+            } else {
+              explodeProjectile(room, proj);
+              remove = true;
+              hit = true;
+            }
+            break;
+          }
+        }
+      }
+
+      // Check drone collisions
+      if (!remove && !hit) {
+        for (const d of room.drones.values()) {
+          if (!d.alive) continue;
+          const dist = Math.hypot(d.x - proj.x, d.y - proj.y, d.z - proj.z);
+          if (dist < 2.2) {
+            if (proj.weapon === 'autocannon') {
+              applyDamageToDrone(room, d, proj.ownerId, proj.damage, 'Autocannon', 0, 0, 0);
+              remove = true;
+            } else {
+              explodeProjectile(room, proj);
+              remove = true;
+            }
+            break;
+          }
+        }
+      }
+
+      if (remove) {
+        room.projectiles.delete(pid);
+      }
+    }
+
+    // Broadcast authoritative room snapshot
+    broadcastRoom(room, {
+      type: 'state_snapshot',
+      players: Array.from(room.players.values()).map(serializePlayer),
+      projectiles: Array.from(room.projectiles.values()).map((pr) => ({
+        id: pr.id,
+        ownerId: pr.ownerId,
+        weapon: pr.weapon,
+        x: pr.x,
+        y: pr.y,
+        z: pr.z,
+        vx: pr.vx,
+        vy: pr.vy,
+        vz: pr.vz,
+        life: pr.life,
+      })),
+      pickups: Array.from(room.pickups.values()),
+      drones: Array.from(room.drones.values()).map((d) => ({
+        id: d.id,
+        label: d.label,
+        x: d.x,
+        y: d.y,
+        z: d.z,
+        yaw: d.yaw,
+        hp: Math.round(d.hp),
+        maxHp: d.maxHp,
+        alive: d.alive,
+        hitFlash: d.hitFlash,
+      })),
+      serverTime: now,
+    });
+  }
+}
+
+setInterval(tickRooms, 1000 / TICK_RATE);
+
+async function startServer() {
+  const app = express();
+  app.use(express.json());
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, rooms: rooms.size, clients: allSockets.size });
+  });
+
+  app.get('/api/rooms', (_req, res) => {
+    res.json({ rooms: listRooms() });
+  });
+
+  const server = http.createServer(app);
+
+  // WebSocket server on same port at /ws
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  wss.on('connection', (ws: WebSocket) => {
+    const playerId = nextId('pl');
+    allSockets.set(playerId, ws);
+
+    sendJson(ws, { type: 'welcome', playerId, rooms: listRooms() });
+
+    ws.on('message', (data) => {
+      let msg: ClientMessage;
+      try {
+        msg = JSON.parse(String(data)) as ClientMessage;
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        sendJson(ws, { type: 'pong', t: msg.t });
+        return;
+      }
+
+      if (msg.type === 'list_rooms') {
+        sendJson(ws, { type: 'room_list', rooms: listRooms() });
+        return;
+      }
+
+      if (msg.type === 'create_room') {
+        const mode: GameModeId =
+          msg.mode === 'freeroam' || msg.mode === 'deathmatch' || msg.mode === 'derby' ? msg.mode : 'deathmatch';
+        const room = createRoom(msg.name || 'LAN Room', mode, msg.maxPlayers || 8);
+        joinRoom(ws, playerId, room, msg.playerName, msg.vehicle);
+        return;
+      }
+
+      if (msg.type === 'join_room') {
+        const code = String(msg.code || '').trim().toUpperCase();
+        const room = rooms.get(code);
+        if (!room) {
+          sendJson(ws, { type: 'room_error', message: `Sala "${code}" no encontrada.` });
+          return;
+        }
+        joinRoom(ws, playerId, room, msg.playerName, msg.vehicle);
+        return;
+      }
+
+      if (msg.type === 'leave_room') {
+        leaveCurrentRoom(playerId);
+        return;
+      }
+
+      const code = clientRoom.get(playerId);
+      if (!code) return;
+      const room = rooms.get(code);
+      if (!room) return;
+      const player = room.players.get(playerId);
+      if (!player) return;
+
+      if (msg.type === 'update_profile') {
+        player.name = sanitizeName(msg.playerName);
+        const nextVehicle = sanitizeVehicle(msg.vehicle);
+        const prevMax = player.maxHp;
+        const nextMax = CHASSIS_CATALOG[nextVehicle.chassis].maxHp;
+        player.vehicle = nextVehicle;
+        player.maxHp = nextMax;
+        player.hp = Math.min(nextMax, Math.round((player.hp / Math.max(1, prevMax)) * nextMax));
+        return;
+      }
+
+      if (msg.type === 'player_state') {
+        if (!player.alive) return;
+        const clamp = (v: number, lim: number) => (Number.isFinite(v) ? Math.max(-lim, Math.min(lim, v)) : 0);
+        player.x = clamp(msg.x, ARENA_LIMIT + 4);
+        player.y = clamp(msg.y, 45);
+        player.z = clamp(msg.z, ARENA_LIMIT + 4);
+        player.yaw = Number.isFinite(msg.yaw) ? msg.yaw : player.yaw;
+        player.pitch = clamp(msg.pitch, 1.2);
+        player.roll = clamp(msg.roll, 1.2);
+        player.vx = clamp(msg.vx, 90);
+        player.vy = clamp(msg.vy, 60);
+        player.vz = clamp(msg.vz, 90);
+        player.steer = clamp(msg.steer, 1);
+        player.speed = clamp(msg.speed, 90);
+        player.nitro = Math.max(0, Math.min(100, Number.isFinite(msg.nitro) ? msg.nitro : player.nitro));
+        player.boostActive = Boolean(msg.boostActive);
+        return;
+      }
+
+      if (msg.type === 'fire') {
+        if (!player.alive) return;
+        const now = Date.now();
+        const overcharged = now < player.overchargeUntil;
+
+        if (msg.weapon === 'mine') {
+          if (now - player.lastMineAt < 1800) return;
+          player.lastMineAt = now;
+          const id = nextId('mn');
+          room.projectiles.set(id, {
+            id,
+            ownerId: player.id,
+            weapon: 'mine',
+            x: player.x,
+            y: Math.max(0.35, player.y + 0.35),
+            z: player.z,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            life: 14,
+            damage: overcharged ? 75 : 58,
+            radius: 7.5,
+          });
+          return;
+        }
+
+        const weaponId: WeaponId =
+          msg.weapon === 'autocannon' || msg.weapon === 'rockets' || msg.weapon === 'mortar'
+            ? msg.weapon
+            : player.vehicle.weapon;
+        const spec = WEAPON_CATALOG[weaponId];
+        const minCd = spec.cooldown * (overcharged ? 0.65 : 0.9) * 1000;
+        if (now - player.lastFireAt < minCd) return;
+        player.lastFireAt = now;
+
+        const len = Math.max(0.001, Math.hypot(msg.dx, msg.dy, msg.dz));
+        const dx = msg.dx / len;
+        const dy = msg.dy / len;
+        const dz = msg.dz / len;
+        const id = nextId('pr');
+        room.projectiles.set(id, {
+          id,
+          ownerId: player.id,
+          weapon: weaponId,
+          x: Number.isFinite(msg.x) ? msg.x : player.x,
+          y: Number.isFinite(msg.y) ? msg.y : player.y + 1.8,
+          z: Number.isFinite(msg.z) ? msg.z : player.z,
+          vx: dx * spec.speed,
+          vy: weaponId === 'mortar' ? dy * spec.speed + 12 : dy * spec.speed,
+          vz: dz * spec.speed,
+          life: spec.life,
+          damage: spec.damage * (overcharged ? 1.35 : 1),
+          radius: spec.radius,
+        });
+        return;
+      }
+
+      if (msg.type === 'ram_hit') {
+        if (!player.alive) return;
+        const dmg = Math.max(0, Math.min(65, Number(msg.damage) || 0));
+        if (msg.isDrone) {
+          const drone = room.drones.get(msg.targetId);
+          if (drone && drone.alive) {
+            applyDamageToDrone(room, drone, player.id, dmg, 'Ram', msg.ix || 0, msg.iy || 0, msg.iz || 0);
+          }
+        } else {
+          const target = room.players.get(msg.targetId);
+          if (target && target.alive && target.id !== player.id) {
+            applyDamageToPlayer(room, target, player.id, dmg, 'Ram', msg.ix || 0, msg.iy || 0, msg.iz || 0);
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'pickup_claim') {
+        if (!player.alive) return;
+        const pk = room.pickups.get(msg.pickupId);
+        if (!pk || !pk.active) return;
+        if (Math.hypot(player.x - pk.x, player.z - pk.z) > 6.5) return;
+        pk.active = false;
+        pk.respawnAt = Date.now() + 12000;
+        if (pk.type === 'repair') {
+          player.hp = Math.min(player.maxHp, player.hp + Math.round(player.maxHp * 0.45));
+        } else if (pk.type === 'nitro') {
+          player.nitro = 100;
+        } else {
+          player.overchargeUntil = Date.now() + 10000;
+          player.score += 15;
+        }
+        broadcastRoom(room, {
+          type: 'pickup_event',
+          pickupId: pk.id,
+          playerId: player.id,
+          pickupType: pk.type,
+        });
+        return;
+      }
+
+      if (msg.type === 'request_respawn') {
+        const spawn = pickSpawn(Math.floor(Math.random() * SPAWN_POINTS.length));
+        player.alive = true;
+        player.hp = player.maxHp;
+        player.nitro = 100;
+        player.x = spawn.x;
+        player.y = 0;
+        player.z = spawn.z;
+        player.yaw = spawn.yaw;
+        player.vx = 0;
+        player.vy = 0;
+        player.vz = 0;
+        player.speed = 0;
+        player.respawnTimer = 0;
+      }
+    });
+
+    ws.on('close', () => {
+      leaveCurrentRoom(playerId);
+      allSockets.delete(playerId);
+    });
+  });
+
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Torque Bay server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Server boot error:', err);
+  process.exit(1);
+});
