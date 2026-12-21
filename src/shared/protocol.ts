@@ -4,6 +4,7 @@ export type WeaponId = 'autocannon' | 'rockets' | 'mortar';
 export type WheelStyleId = 'alloy' | 'offroad' | 'deepdish';
 export type PaintFinishId = 'gloss' | 'metallic' | 'matte';
 export type GameModeId = 'freeroam' | 'deathmatch' | 'derby';
+export type CharacterId = 'ninja' | 'ghost' | 'roze';
 
 export interface VehicleConfig {
   chassis: VehicleChassisId;
@@ -15,6 +16,7 @@ export interface VehicleConfig {
   wheels: WheelStyleId;
   underglowColor: string; // '' for off
   // [Ninja] Colores personalizables del personaje (opcionales para compatibilidad)
+  characterId?: CharacterId;
   ninjaSuitColor?: string;
   ninjaBeltColor?: string;
   ninjaSkinColor?: string;
