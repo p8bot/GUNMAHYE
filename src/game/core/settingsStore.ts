@@ -5,8 +5,10 @@
  * opacidad (0.2..1.0) y visibilidad para cada control independiente.
  */
 
+import type { CharacterId } from '../../shared/protocol';
 import type { MapId } from '../world/mapDefs';
 import type { AnimRigColors } from './animRig';
+import { VALID_CHARACTER_IDS } from './characterCatalog';
 import type { PlayerWeaponId } from './weaponSystem';
 
 export type HudControlId =
@@ -339,6 +341,7 @@ export interface AppSettings {
   lookSensitivity: number; // 0.4 .. 2.0
   muted: boolean;
   defaultWeapon: PlayerWeaponId;
+  characterId: CharacterId;
   ninjaColors: AnimRigColors;
   auraColor: string;
   auraIntensity: number; // 0.2 .. 2.0
@@ -360,6 +363,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   lookSensitivity: 1.0,
   muted: false,
   defaultWeapon: 'rifle',
+  characterId: 'ninja',
   ninjaColors: {
     suit: '#46392e',
     belt: '#f07c24',
@@ -446,6 +450,10 @@ export function loadAppSettings(): AppSettings {
           : DEFAULT_APP_SETTINGS.lookSensitivity,
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_APP_SETTINGS.muted,
       defaultWeapon: validWeapon,
+      characterId:
+        typeof parsed.characterId === 'string' && VALID_CHARACTER_IDS.has(parsed.characterId)
+          ? (parsed.characterId as CharacterId)
+          : DEFAULT_APP_SETTINGS.characterId,
       ninjaColors: {
         suit: typeof parsed.ninjaColors?.suit === 'string' ? parsed.ninjaColors.suit : DEFAULT_APP_SETTINGS.ninjaColors.suit,
         belt: typeof parsed.ninjaColors?.belt === 'string' ? parsed.ninjaColors.belt : DEFAULT_APP_SETTINGS.ninjaColors.belt,
