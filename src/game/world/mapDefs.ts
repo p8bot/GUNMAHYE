@@ -6,9 +6,7 @@
  *   3. 'warehouse' — Almacén Industrial: arena cerrada frenética, contenedores, pasarelas elevadas y emboscadas.
  */
 
-import nuketownPreview from '../../assets/images/nuketown_preview_1797882596974.jpg';
-
-export type MapId = 'nuketown' | 'patio' | 'rooftops' | 'warehouse' | 'skyline' | 'dojo' | 'citadel';
+export type MapId = 'patio' | 'rooftops' | 'warehouse' | 'skyline' | 'dojo' | 'citadel';
 
 export interface BuildingDef {
   id: string;
@@ -104,9 +102,6 @@ export interface MapDefinition {
   styleTag: string;
   tagline: string;
   accentHex: string;
-  previewImage?: string;
-  /** Si true, el mapa se carga desde un `.glb` optimizado integrado en `/models/` */
-  isGlbMap?: boolean;
   halfSize: number;
   wallHeight: number;
   theme: MapThemeDef;
@@ -120,54 +115,7 @@ export interface MapDefinition {
   coverCrates: CoverCrateDef[];
 }
 
-export const MAP_ORDER: MapId[] = ['nuketown', 'rooftops', 'skyline', 'dojo', 'citadel', 'warehouse', 'patio'];
-
-// ---- 0. NUKETOWN (Mapa clásico GLB optimizado con draw calls fusionados) ----
-const NUKETOWN_MAP: MapDefinition = {
-  id: 'nuketown',
-  name: 'Nuketown',
-  shortLabel: 'Nuketown',
-  styleTag: 'clásico 3D',
-  tagline: 'Callejón icónico con casas, autobuses, tejados escalables y combate PvP frenético',
-  accentHex: '#22d3ee',
-  previewImage: nuketownPreview,
-  isGlbMap: true,
-  halfSize: 46,
-  wallHeight: 18,
-  theme: {
-    skyTop: '#2672c8',
-    skyMid: '#74b6ea',
-    skyHorizon: '#dae9f4',
-    fogColor: '#c8dfef',
-    fogNear: 68,
-    fogFar: 220,
-    hemiSky: '#d4ecff',
-    hemiGround: '#7a7362',
-    sunColor: '#fff2d8',
-    sunIntensity: 2.25,
-    environment: 'coastal',
-  },
-  playerSpawn: { x: 0, y: 0.2, z: 26, yaw: Math.PI },
-  botSpawns: [
-    [0, 0.2, -26],
-    [-12, 0.2, -16],
-    [12, 0.2, -16],
-    [-12, 0.2, 16],
-    [12, 0.2, 16],
-    [-7, 0.2, 0],
-    [7, 0.2, 0],
-    [0, 0.2, -10],
-    [0, 0.2, 10],
-    [-14, 0.2, 0],
-    [14, 0.2, 0],
-  ],
-  buildings: [],
-  platforms: [],
-  ramps: [],
-  boostPads: [],
-  barriers: [],
-  coverCrates: [],
-};
+export const MAP_ORDER: MapId[] = ['rooftops', 'skyline', 'dojo', 'citadel', 'warehouse', 'patio'];
 
 // ---- 1. PATIO URBANO (Clásico) ----
 const PATIO_MAP: MapDefinition = {
@@ -691,7 +639,6 @@ const CITADEL_MAP: MapDefinition = {
 };
 
 export const MAP_CATALOG: Record<MapId, MapDefinition> = {
-  nuketown: NUKETOWN_MAP,
   rooftops: ROOFTOPS_MAP,
   skyline: SKYLINE_MAP,
   dojo: DOJO_MAP,

@@ -383,7 +383,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 };
 
 const VALID_MAP_IDS: ReadonlySet<string> = new Set([
-  'nuketown',
   'patio',
   'rooftops',
   'warehouse',
