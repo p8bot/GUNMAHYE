@@ -15,6 +15,9 @@ export class SoundEngine {
   private engineOsc: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
+  private krmShotBuf: AudioBuffer | null = null;
+  private krmKillBuf: AudioBuffer | null = null;
+  private krmPreloadStarted = false;
   public muted = false;
 
   unlock() {
@@ -63,9 +66,37 @@ export class SoundEngine {
       filter.connect(this.engineGain);
       this.engineGain.connect(this.compressor);
       this.engineOsc.start();
+
+      // Precargar sonidos reales extraídos de la KRM (disparo y efecto de baja)
+      this.preloadKrmSamples();
     } catch {
       // Ignore Web Audio failures in restricted environments
     }
+  }
+
+  private preloadKrmSamples() {
+    if (this.krmPreloadStarted || !this.ctx) return;
+    this.krmPreloadStarted = true;
+    const loadSample = (url: string, assign: (buf: AudioBuffer) => void) => {
+      fetch(url)
+        .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then((arr) => {
+          if (!this.ctx) return null;
+          return this.ctx.decodeAudioData(arr);
+        })
+        .then((decoded) => {
+          if (decoded) assign(decoded);
+        })
+        .catch(() => {
+          // Si falla la carga o decodificación, se mantiene el sonido procedural de respaldo
+        });
+    };
+    loadSample('/audio/krm_shot.mp3', (buf) => {
+      this.krmShotBuf = buf;
+    });
+    loadSample('/audio/krm_kill.mp3', (buf) => {
+      this.krmKillBuf = buf;
+    });
   }
 
   private get out(): AudioNode | null {
@@ -101,6 +132,20 @@ export class SoundEngine {
     const jitter = 0.93 + Math.random() * 0.14;
 
     if (weapon === 'shotgun') {
+      if (this.krmShotBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.krmShotBuf;
+        // Variación mínima para que suene idéntico al clip real pero orgánico en ráfagas
+        src.playbackRate.value = 0.985 + Math.random() * 0.03;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(1.0, now);
+        src.connect(g);
+        g.connect(this.out);
+        src.start(now);
+        return;
+      }
+
+      // Respaldo procedural mientras termina de decodificar el audio real
       // 1. Boom sub-grave de alto impacto (Glorious Blaze KRM)
       const sub = this.ctx.createOscillator();
       const subG = this.ctx.createGain();
@@ -455,12 +500,23 @@ export class SoundEngine {
     osc.stop(now + 0.52);
   }
 
-  // Efecto sonoro legendario al eliminar con la Glorious Blaze KRM (~2.2s de cola)
+  // Efecto sonoro legendario al eliminar con la Glorious Blaze KRM (sample real + respaldo)
   playBlazeKill(pan = 0) {
     if (this.muted || !this.ctx || !this.out) return;
     const now = this.ctx.currentTime;
 
-    // 1. Impacto sub-grave descendente
+    if (this.krmKillBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.krmKillBuf;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(1.05, now);
+      src.connect(g);
+      this.connectWithPan(g, pan);
+      src.start(now);
+      return;
+    }
+
+    // 1. Impacto sub-grave descendente (respaldo procedural)
     const sub = this.ctx.createOscillator();
     const subG = this.ctx.createGain();
     sub.type = 'sine';

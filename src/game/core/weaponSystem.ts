@@ -96,8 +96,8 @@ export const PLAYER_WEAPONS: Record<PlayerWeaponId, WeaponDef> = {
   },
   smg: {
     id: 'smg',
-    label: 'Subfusil',
-    shortLabel: 'SMG',
+    label: 'AK-47 Candy',
+    shortLabel: 'AK-47',
     keyHint: '3',
     pellets: 1,
     cooldown: 0.08,
