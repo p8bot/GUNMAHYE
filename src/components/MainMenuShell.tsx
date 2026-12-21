@@ -33,10 +33,12 @@ import {
   NINJA_MASK_SWATCHES,
   NINJA_SKIN_SWATCHES,
   NINJA_SUIT_SWATCHES,
+  type CharacterId,
   type GameModeId,
   type RoomSummary,
 } from '../shared/protocol';
 import type { AnimRigColors } from '../game/core/animRig';
+import { CHARACTER_CATALOG, CHARACTER_ORDER } from '../game/core/characterCatalog';
 import { DEFAULT_CHIBI_COLORS } from '../game/core/chibiNinjaShader';
 import { MAX_PRACTICE_BOTS, type BotBehavior } from '../game/core/botSystem';
 import {
@@ -97,6 +99,7 @@ interface MainMenuShellProps {
   onAuraChange: (patch: { color?: string; intensity?: number; thickness?: number; onSlide?: boolean; onJump?: boolean }) => void;
   onGrappleColorChange: (hex: string) => void;
   onSelectWeapon: (id: PlayerWeaponId) => void;
+  onSelectCharacter: (id: CharacterId) => void;
   onImportModel: (file: File) => void;
   onResetModel: () => void;
   // Settings
@@ -186,6 +189,7 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
   onAuraChange,
   onGrappleColorChange,
   onSelectWeapon,
+  onSelectCharacter,
   onImportModel,
   onResetModel,
   onGraphicsChange,
@@ -1019,6 +1023,45 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
 
               {custTab === 'ninja' && (
                 <div className="space-y-2.5">
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      <span>Personaje</span>
+                      <span className="text-sky-300">{CHARACTER_CATALOG[appSettings.characterId]?.name ?? 'Ninja Chibi'}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {CHARACTER_ORDER.map((cid) => {
+                        const def = CHARACTER_CATALOG[cid];
+                        const active = !customModelName && appSettings.characterId === cid;
+                        return (
+                          <button
+                            key={cid}
+                            type="button"
+                            disabled={loadingModel}
+                            onClick={() => {
+                              onUiSound('confirm');
+                              onSelectCharacter(cid);
+                            }}
+                            className={`flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition active:scale-95 disabled:opacity-50 ${
+                              active
+                                ? 'border-sky-400/70 bg-sky-500/20 text-white shadow-[0_0_12px_rgba(56,189,248,0.2)]'
+                                : 'border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            <div className="flex w-full items-center justify-between gap-1">
+                              <span className="truncate text-[11px] font-extrabold">{def.name}</span>
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: def.accentHex }}
+                              />
+                            </div>
+                            <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-400">
+                              {def.tag}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   {(customModelName || modelError) && (
                     <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px]">
                       <span className={modelError ? 'text-rose-300' : 'truncate text-sky-200'}>
@@ -1033,6 +1076,11 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
                           Base
                         </button>
                       )}
+                    </div>
+                  )}
+                  {!customModelName && appSettings.characterId !== 'ninja' && (
+                    <div className="rounded-xl border border-sky-400/20 bg-sky-500/10 px-3 py-1.5 text-[10px] text-sky-200/90">
+                      Conserva sus texturas originales y usa las animaciones del juego. Los colores aplican al Ninja Chibi.
                     </div>
                   )}
                   <SwatchRow
