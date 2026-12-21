@@ -22,6 +22,8 @@ export interface VehicleConfig {
   ninjaHairColor?: string;
   ninjaMaskColor?: string;
   ninjaEyeColor?: string;
+  auraColor?: string;
+  grappleColor?: string;
 }
 
 export interface ChassisStats {
@@ -249,6 +251,8 @@ export const DEFAULT_VEHICLE_CONFIG: VehicleConfig = {
   ninjaHairColor: '#c8c5bf',
   ninjaMaskColor: '#2e3338',
   ninjaEyeColor: '#2d96d6',
+  auraColor: '#22d3ee',
+  grappleColor: '#38bdf8',
 };
 
 export interface PlayerNetState {
@@ -282,6 +286,9 @@ export interface PlayerNetState {
   isAiming?: boolean;
   isReloading?: boolean;
   isGrappling?: boolean;
+  grappleAx?: number;
+  grappleAy?: number;
+  grappleAz?: number;
   firePulse?: number;
   spawnProtected?: boolean;
   skinId?: string;
@@ -372,6 +379,9 @@ export type ClientMessage =
       isAiming?: boolean;
       isReloading?: boolean;
       isGrappling?: boolean;
+      grappleAx?: number;
+      grappleAy?: number;
+      grappleAz?: number;
       firePulse?: number;
     }
   | { type: 'fire'; weapon: WeaponId | 'mine'; x: number; y: number; z: number; dx: number; dy: number; dz: number }

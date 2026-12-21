@@ -35,6 +35,8 @@ export interface AnimOverlayInput {
   hitImpulse: number;    // 0..1 decaimiento suave
   hitFlash: number;      // 0..1
   grappleActive?: boolean;
+  grappleTargetWorld?: THREE.Vector3 | null;
+  grappleElapsed?: number;
   isReloading?: boolean;
 }
 
@@ -86,6 +88,8 @@ export class AnimStateMachine {
     grounded: true,
     hitFlash: 0,
     tailFlutter: 0,
+    grappleTargetWorld: null,
+    grappleElapsed: 0,
   };
 
   private targetLeftHipQ = new THREE.Quaternion();
@@ -358,6 +362,8 @@ export class AnimStateMachine {
     this.pose.grounded = move.grounded;
     this.pose.hitFlash = overlay.hitFlash;
     this.pose.tailFlutter = Math.min(0.75, move.horizSpeed * 0.042) + Math.sin(this.elapsed * 9.0) * (0.06 + move.horizSpeed * 0.008);
+    this.pose.grappleTargetWorld = overlay.grappleActive && overlay.grappleTargetWorld ? overlay.grappleTargetWorld : null;
+    this.pose.grappleElapsed = overlay.grappleElapsed ?? 0;
 
     return this.pose;
   }

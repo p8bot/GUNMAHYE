@@ -17,9 +17,12 @@ import {
   resolveCircleWorldCollisions,
   sampleGroundHeight,
 } from '../world/MapLayout';
+import { AuraTrailPool } from '../effects/auraTrail';
 import { createAnimRig, type AnimRig, type AnimRigColors } from './animRig';
 import { AnimStateMachine } from './animStateMachine';
 import { applyCharacterAnimState, computeLocalMoveAxes } from './characterAnimController';
+import { createDlqZealotInstance, type DlqZealotInstance } from './dlqZealotWeapon';
+import { createKrmBlazeInstance, type KrmBlazeInstance } from './krmBlazeWeapon';
 import { hasClearLineOfSight, raycastUnified, type BotHitboxTarget, type PlayerWeaponId } from './weaponSystem';
 
 export type BotBehavior = 'static' | 'strafe' | 'combat';
@@ -55,6 +58,11 @@ interface PracticeBotEntity {
   id: string;
   rig: AnimRig;
   animSM: AnimStateMachine;
+  auraTrail: AuraTrailPool;
+  dlqInst: DlqZealotInstance | null;
+  krmInst: KrmBlazeInstance | null;
+  prevSliding: boolean;
+  prevGrounded: boolean;
   hpGroup: THREE.Group;
   hpFill: THREE.Mesh;
   hpFillMat: THREE.MeshBasicMaterial;
@@ -127,6 +135,8 @@ export class BotManager {
   private behavior: BotBehavior = 'strafe';
   private showHitboxes = false;
   private nextId = 1;
+  private dlqTemplate: THREE.Group | null = null;
+  private krmTemplate: THREE.Group | null = null;
 
   // Geometrías/materiales compartidos para barras de vida y wireframes de hitbox
   private hpBgGeo = new THREE.PlaneGeometry(1.18, 0.14);
@@ -200,12 +210,53 @@ export class BotManager {
     }
     while (this.bots.length > clamped) {
       const removed = this.bots.pop()!;
-      this.scene.remove(removed.rig.root);
-      this.scene.remove(removed.hpGroup);
-      this.scene.remove(removed.hitboxGroup);
-      removed.rig.dispose();
-      removed.hpFillMat.dispose();
+      this.destroyBotVisuals(removed);
     }
+  }
+
+  private destroyBotVisuals(removed: PracticeBotEntity) {
+    removed.auraTrail.dispose();
+    if (removed.dlqInst) {
+      removed.rig.attachDlqZealot(null);
+      removed.dlqInst.dispose();
+    }
+    if (removed.krmInst) {
+      removed.rig.attachKrmBlaze(null);
+      removed.krmInst.dispose();
+    }
+    this.scene.remove(removed.rig.root);
+    this.scene.remove(removed.hpGroup);
+    this.scene.remove(removed.hitboxGroup);
+    removed.rig.dispose();
+    removed.hpFillMat.dispose();
+  }
+
+  public setDlqTemplate(template: THREE.Group) {
+    this.dlqTemplate = template;
+    for (const b of this.bots) {
+      if (b.weaponId === 'rifle' && !b.dlqInst) {
+        b.dlqInst = createDlqZealotInstance(template, false);
+        b.rig.attachDlqZealot(b.dlqInst);
+      }
+    }
+  }
+
+  public setKrmTemplate(template: THREE.Group) {
+    this.krmTemplate = template;
+    for (const b of this.bots) {
+      if (b.weaponId === 'shotgun' && !b.krmInst) {
+        b.krmInst = createKrmBlazeInstance(template);
+        b.rig.attachKrmBlaze(b.krmInst);
+      }
+    }
+  }
+
+  public getRadarPositions(): Array<{ x: number; y: number; z: number }> {
+    const out: Array<{ x: number; y: number; z: number }> = [];
+    for (const b of this.bots) {
+      if (b.alive) out.push({ x: b.x, y: b.y, z: b.z });
+    }
+    return out;
   }
 
   public healAll() {
@@ -291,6 +342,16 @@ export class BotManager {
     const weaponId: PlayerWeaponId = idx % 3 === 1 ? 'smg' : idx % 3 === 2 ? 'shotgun' : 'rifle';
     const rig = createAnimRig(this.contactShadowTex, palette);
     rig.setWeaponStyle(weaponId);
+    let dlqInst: DlqZealotInstance | null = null;
+    let krmInst: KrmBlazeInstance | null = null;
+    if (weaponId === 'rifle' && this.dlqTemplate) {
+      dlqInst = createDlqZealotInstance(this.dlqTemplate, false);
+      rig.attachDlqZealot(dlqInst);
+    } else if (weaponId === 'shotgun' && this.krmTemplate) {
+      krmInst = createKrmBlazeInstance(this.krmTemplate);
+      rig.attachKrmBlaze(krmInst);
+    }
+    const auraTrail = new AuraTrailPool(this.scene, palette.belt);
 
     const pos = this.pickClearSpawn(playerX, playerZ);
     rig.root.position.set(pos.x, pos.y, pos.z);
@@ -325,6 +386,11 @@ export class BotManager {
       id: `bot-${this.nextId++}`,
       rig,
       animSM: new AnimStateMachine(),
+      auraTrail,
+      dlqInst,
+      krmInst,
+      prevSliding: false,
+      prevGrounded: true,
       hpGroup,
       hpFill,
       hpFillMat,
@@ -707,6 +773,28 @@ export class BotManager {
         hitFlash: b.hitFlash,
       });
 
+      // Estela / aura luminosa visible también en los bots cuando se deslizan o saltan
+      const isBotSliding = b.slideTimer > 0;
+      if (isBotSliding && !b.prevSliding) {
+        b.auraTrail.burst(b.x, b.y, b.z, 'slide');
+      }
+      if (!b.grounded && b.prevGrounded) {
+        b.auraTrail.burst(b.x, b.y, b.z, 'jump');
+      }
+      b.prevSliding = isBotSliding;
+      b.prevGrounded = b.grounded;
+      b.auraTrail.update(
+        dt,
+        b.x,
+        b.y,
+        b.z,
+        b.vx,
+        b.vy,
+        b.vz,
+        isBotSliding ? 'slide' : !b.grounded ? 'jump' : null,
+        cameraQuat
+      );
+
       // Barra de vida billboard sobre la cabeza del bot
       b.hpGroup.position.set(b.x, b.y + 2.38, b.z);
       b.hpGroup.quaternion.copy(cameraQuat);
@@ -719,11 +807,7 @@ export class BotManager {
 
   public dispose() {
     for (const b of this.bots) {
-      this.scene.remove(b.rig.root);
-      this.scene.remove(b.hpGroup);
-      this.scene.remove(b.hitboxGroup);
-      b.rig.dispose();
-      b.hpFillMat.dispose();
+      this.destroyBotVisuals(b);
     }
     this.bots = [];
     this.hpBgGeo.dispose();

@@ -82,6 +82,92 @@ function makeIndustrialFloorTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function makeBarkTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#6f533b';
+  ctx.fillRect(0, 0, c.width, c.height);
+  for (let i = 0; i < 42; i++) {
+    const x = (i * 19) % c.width;
+    const w = 2 + (i % 5);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(42, 28, 18, 0.34)' : 'rgba(148, 114, 82, 0.22)';
+    ctx.fillRect(x, 0, w, c.height);
+  }
+  for (let y = 0; y < c.height; y += 22) {
+    ctx.fillStyle = 'rgba(32, 20, 12, 0.16)';
+    ctx.fillRect((y * 3) % 90, y, 24, 3);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  return tex;
+}
+
+function makeLeafClusterTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#d4e2ce';
+  ctx.fillRect(0, 0, 128, 128);
+  // Manchas orgánicas de hojas y micro-sombras para dar volumen real sin costo geométrico
+  for (let i = 0; i < 160; i++) {
+    const x = (i * 53) % 128;
+    const y = (i * 97) % 128;
+    const r = 4 + (i % 8);
+    ctx.fillStyle =
+      i % 4 === 0
+        ? 'rgba(255, 255, 255, 0.32)'
+        : i % 3 === 0
+          ? 'rgba(72, 92, 68, 0.28)'
+          : 'rgba(165, 190, 152, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(x, y, r, r * 0.65, (i * 0.7) % Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  return tex;
+}
+
+function makeStoneFloorTexture(baseHex: string, lineHex: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = lineHex;
+  ctx.lineWidth = 3;
+  for (let i = 0; i <= 256; i += 64) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i, 256);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, i);
+    ctx.lineTo(256, i);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 65; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.04)';
+    ctx.fillRect((i * 47) % 248, (i * 73) % 248, 12, 8);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(14, 14);
+  return tex;
+}
+
 function createSkyDome(map: MapDefinition): THREE.Mesh {
   const skyGeo = new THREE.SphereGeometry(420, 20, 14);
   const skyMat = new THREE.ShaderMaterial({
@@ -161,33 +247,48 @@ export function buildWorld(textures: ProceduralTexturePack, mapDef: MapDefinitio
   root.add(sky);
   disposables.push(sky.geometry, sky.material as THREE.Material);
 
-  // Texturas extra ligeras para contenedores y suelo industrial
+  // Texturas extra ligeras para contenedores, suelo y vegetación realista
   const containerTex = makeContainerTexture();
   const indFloorTex = env === 'industrial' ? makeIndustrialFloorTexture() : null;
-  disposables.push(containerTex);
+  const zenFloorTex = env === 'zen' ? makeStoneFloorTexture('#c4b9a6', 'rgba(72,62,50,0.18)') : null;
+  const citadelFloorTex = env === 'citadel' ? makeStoneFloorTexture('#b9a78e', 'rgba(68,54,38,0.2)') : null;
+  const skylineFloorTex = env === 'skyline' ? makeStoneFloorTexture('#4a5565', 'rgba(226,232,240,0.11)') : null;
+  const barkTex = makeBarkTexture();
+  const leafTex = makeLeafClusterTexture();
+  disposables.push(containerTex, barkTex, leafTex);
   if (indFloorTex) disposables.push(indFloorTex);
+  if (zenFloorTex) disposables.push(zenFloorTex);
+  if (citadelFloorTex) disposables.push(citadelFloorTex);
+  if (skylineFloorTex) disposables.push(skylineFloorTex);
 
   // 2. Entorno exterior extendido (evita sensación de caja flotando en el vacío)
-  if (env === 'coastal') {
-    const oceanGeo = new THREE.PlaneGeometry(800, 800);
-    oceanGeo.rotateX(-Math.PI / 2);
-    const oceanMat = new THREE.MeshStandardMaterial({ color: 0x3b86b0, roughness: 0.25, metalness: 0.15 });
-    const ocean = new THREE.Mesh(oceanGeo, oceanMat);
-    ocean.position.y = -2.0;
-    root.add(ocean);
+  if (env === 'coastal' || env === 'zen' || env === 'citadel') {
+    if (env === 'coastal') {
+      const oceanGeo = new THREE.PlaneGeometry(800, 800);
+      oceanGeo.rotateX(-Math.PI / 2);
+      const oceanMat = new THREE.MeshStandardMaterial({ color: 0x3b86b0, roughness: 0.25, metalness: 0.15 });
+      const ocean = new THREE.Mesh(oceanGeo, oceanMat);
+      ocean.position.y = -2.0;
+      root.add(ocean);
+      disposables.push(oceanGeo, oceanMat);
+    }
 
     const apronGeo = new THREE.CylinderGeometry(148, 178, 2.2, 32);
-    const apronMat = new THREE.MeshStandardMaterial({ map: textures.groundGrass, roughness: 0.92 });
+    const apronMat = new THREE.MeshStandardMaterial({
+      map: textures.groundGrass,
+      color: env === 'zen' ? 0xd9e8c8 : env === 'citadel' ? 0xd5cba6 : 0xffffff,
+      roughness: 0.92,
+    });
     const apron = new THREE.Mesh(apronGeo, apronMat);
     apron.position.y = -1.15;
     apron.receiveShadow = true;
     root.add(apron);
-    disposables.push(oceanGeo, oceanMat, apronGeo, apronMat);
+    disposables.push(apronGeo, apronMat);
   } else {
     const cityFloorGeo = new THREE.PlaneGeometry(520, 520);
     cityFloorGeo.rotateX(-Math.PI / 2);
     const cityFloorMat = new THREE.MeshStandardMaterial({
-      color: env === 'industrial' ? 0x1e2530 : 0x2a3340,
+      color: env === 'industrial' ? 0x1e2530 : 0x263140,
       roughness: 0.95,
     });
     const cityFloor = new THREE.Mesh(cityFloorGeo, cityFloorMat);
@@ -196,14 +297,24 @@ export function buildWorld(textures: ProceduralTexturePack, mapDef: MapDefinitio
     disposables.push(cityFloorGeo, cityFloorMat);
   }
 
-  // 3. Suelo jugable principal
+  // 3. Suelo jugable principal (liso y legible para slides de alta velocidad)
   const groundGeo = new THREE.PlaneGeometry(hs * 2, hs * 2);
   groundGeo.rotateX(-Math.PI / 2);
+  const groundMap =
+    env === 'industrial' && indFloorTex
+      ? indFloorTex
+      : env === 'zen' && zenFloorTex
+        ? zenFloorTex
+        : env === 'citadel' && citadelFloorTex
+          ? citadelFloorTex
+          : env === 'skyline' && skylineFloorTex
+            ? skylineFloorTex
+            : textures.asphalt;
   const groundMat = new THREE.MeshStandardMaterial({
-    map: env === 'industrial' && indFloorTex ? indFloorTex : textures.asphalt,
+    map: groundMap,
     color: env === 'industrial' ? 0xdbe3ec : 0xffffff,
-    roughness: 0.86,
-    metalness: env === 'industrial' ? 0.12 : 0.05,
+    roughness: env === 'skyline' ? 0.72 : 0.84,
+    metalness: env === 'industrial' || env === 'skyline' ? 0.14 : 0.04,
   });
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.position.y = 0;
@@ -260,6 +371,33 @@ export function buildWorld(textures: ProceduralTexturePack, mapDef: MapDefinitio
 
     root.add(roadNS, roadEW, plaza, ring);
     disposables.push(roadNSGeo, roadEWGeo, roadMat, plazaGeo, plazaMat, ringGeo, ringMat);
+  } else if (env === 'zen' || env === 'skyline' || env === 'citadel') {
+    // Franjas lisas de referencia visual para líneas de Sniper y carriles de Slide
+    const laneColor = env === 'zen' ? 0x991b1b : env === 'skyline' ? 0x38bdf8 : 0xd97706;
+    const laneMat = new THREE.MeshStandardMaterial({
+      color: laneColor,
+      roughness: 0.72,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const stripNSGeo = new THREE.PlaneGeometry(0.45, hs * 1.8);
+    stripNSGeo.rotateX(-Math.PI / 2);
+    const stripEWGeo = new THREE.PlaneGeometry(hs * 1.8, 0.45);
+    stripEWGeo.rotateX(-Math.PI / 2);
+    for (const off of [-6.2, 6.2]) {
+      const sn = new THREE.Mesh(stripNSGeo, laneMat);
+      sn.position.set(off, 0.025, 0);
+      const se = new THREE.Mesh(stripEWGeo, laneMat);
+      se.position.set(0, 0.025, off);
+      root.add(sn, se);
+    }
+    const centerRingGeo = new THREE.RingGeometry(6.4, 7.1, 36);
+    centerRingGeo.rotateX(-Math.PI / 2);
+    const centerRing = new THREE.Mesh(centerRingGeo, laneMat);
+    centerRing.position.y = 0.03;
+    root.add(centerRing);
+    disposables.push(laneMat, stripNSGeo, stripEWGeo, centerRingGeo);
   }
 
   // 4. Muros perimetrales (altos y con vigas de techo en Almacén Industrial)
@@ -593,35 +731,180 @@ export function buildWorld(textures: ProceduralTexturePack, mapDef: MapDefinitio
   }
   disposables.push(coverTrimMat, coverAccentMat);
 
-  // 11. Árboles perimetrales ligeros solo en Patio Urbano
+  // 11. Árboles y vegetación realista con tronco ramificado, copa multicapa y arbustos (InstancedMesh)
+  type TreeSpot = { x: number; z: number; scale: number; tint: number };
+  const treeSpots: TreeSpot[] = [];
+  const shrubSpots: Array<{ x: number; z: number; scale: number; tint: number }> = [];
+
   if (env === 'coastal') {
-    const treeCoords: Array<[number, number]> = [
+    const coords: Array<[number, number]> = [
       [-52, -52], [52, -52], [-52, 52], [52, 52],
       [-60, -24], [60, -24], [-60, 24], [60, 24],
+      [-48, 0], [48, 0], [0, -54], [0, 54],
+      [-84, -64], [84, -64], [-84, 64], [84, 64],
     ];
-    const trunkGeo = new THREE.CylinderGeometry(0.24, 0.42, 5.2, 7);
-    trunkGeo.translate(0, 2.6, 0);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7c624b, roughness: 0.92 });
-    const canopyGeo = new THREE.IcosahedronGeometry(2.1, 1);
-    canopyGeo.translate(0, 5.3, 0);
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x4d7c46, roughness: 0.82 });
+    coords.forEach(([x, z], i) =>
+      treeSpots.push({ x, z, scale: 0.92 + (i % 4) * 0.14, tint: i % 3 === 0 ? 0x3f7d44 : i % 3 === 1 ? 0x4e8c4c : 0x2f6b3a })
+    );
+    [[-46, -42], [46, -42], [-46, 42], [46, 42], [-28, -48], [28, -48], [-28, 48], [28, 48]].forEach(([x, z], i) =>
+      shrubSpots.push({ x, z, scale: 0.85 + (i % 3) * 0.25, tint: i % 2 === 0 ? 0x3f7841 : 0x528f4a })
+    );
+  } else if (env === 'zen') {
+    const coords: Array<[number, number, number]> = [
+      [-46, -44, 0xf4a7c1], [46, -44, 0xf9b8d0], [-46, 44, 0xf4a7c1], [46, 44, 0x4e8245],
+      [-50, -14, 0x3d733e], [50, -14, 0xf7b2cb], [-50, 14, 0xf4a7c1], [50, 14, 0x3d733e],
+      [-14, -50, 0x4b7f42], [14, -50, 0xf9b8d0], [-14, 50, 0xf4a7c1], [14, 50, 0x4b7f42],
+      [-74, -36, 0x356938], [74, -36, 0xf4a7c1], [-74, 36, 0x497d42], [74, 36, 0x356938],
+      [-38, -28, 0xf9b8d0], [38, -28, 0x4e8245], [-38, 28, 0x4e8245], [38, 28, 0xf9b8d0],
+    ];
+    coords.forEach(([x, z, tint], i) =>
+      treeSpots.push({ x, z, scale: 0.96 + (i % 3) * 0.16, tint })
+    );
+    [
+      [-34, -38], [34, -38], [-34, 38], [34, 38],
+      [-44, 0], [44, 0], [-16, -24], [16, -24], [-16, 24], [16, 24],
+    ].forEach(([x, z], i) =>
+      shrubSpots.push({ x, z, scale: 0.95 + (i % 3) * 0.2, tint: i % 3 === 0 ? 0x366939 : 0x4f8a48 })
+    );
+  } else if (env === 'citadel') {
+    const coords: Array<[number, number]> = [
+      [-52, -50], [52, -50], [-52, 50], [52, 50],
+      [-56, -22], [56, -22], [-56, 22], [56, 22],
+      [-46, 0], [46, 0], [-12, -54], [12, -54], [-12, 54], [12, 54],
+    ];
+    coords.forEach(([x, z], i) =>
+      treeSpots.push({ x, z, scale: 0.9 + (i % 3) * 0.18, tint: i % 2 === 0 ? 0x4f7a3d : 0x628a42 })
+    );
+    [[-40, -42], [40, -42], [-40, 42], [40, 42], [-22, -48], [22, -48], [-22, 48], [22, 48]].forEach(([x, z], i) =>
+      shrubSpots.push({ x, z, scale: 0.9 + (i % 2) * 0.22, tint: i % 2 === 0 ? 0x4a7038 : 0x5d8542 })
+    );
+  } else if (env === 'skyline') {
+    // Jardineras urbanas en el perímetro de Torres Aéreas
+    const coords: Array<[number, number]> = [
+      [-54, -44], [54, -44], [-54, 44], [54, 44],
+      [-58, -14], [58, -14], [-58, 14], [58, 14],
+    ];
+    coords.forEach(([x, z], i) =>
+      treeSpots.push({ x, z, scale: 0.88 + (i % 3) * 0.12, tint: i % 2 === 0 ? 0x3b7a4a : 0x4f8e57 })
+    );
+    [[-48, -36], [48, -36], [-48, 36], [48, 36]].forEach(([x, z]) =>
+      shrubSpots.push({ x, z, scale: 0.85, tint: 0x397046 })
+    );
+  }
 
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCoords.length);
-    const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCoords.length);
+  if (treeSpots.length > 0) {
+    const trunkGeo = new THREE.CylinderGeometry(0.19, 0.42, 4.9, 8);
+    trunkGeo.translate(0, 2.45, 0);
+    const branchGeo = new THREE.CylinderGeometry(0.08, 0.15, 2.3, 6);
+    branchGeo.translate(0, 1.15, 0);
+    const trunkMat = new THREE.MeshStandardMaterial({ map: barkTex, roughness: 0.94, metalness: 0.02 });
+
+    // Copa compuesta de 5 lóbulos volumétricos superpuestos con textura orgánica de hojas
+    const puffGeo = new THREE.IcosahedronGeometry(1.55, 2);
+    const canopyMat = new THREE.MeshStandardMaterial({
+      map: leafTex,
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.02,
+    });
+
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeSpots.length);
+    const branches = new THREE.InstancedMesh(branchGeo, trunkMat, treeSpots.length * 2);
+    const puffOffsets: Array<[number, number, number, number, number]> = [
+      [0, 5.55, 0, 1.25, 1.0],
+      [1.08, 4.75, 0.45, 0.88, 0.9],
+      [-1.02, 4.88, 0.52, 0.92, 0.94],
+      [0.35, 4.95, -1.06, 0.94, 0.86],
+      [-0.55, 5.9, -0.35, 0.82, 1.1],
+    ];
+    const puffs = new THREE.InstancedMesh(puffGeo, canopyMat, treeSpots.length * puffOffsets.length);
+    trunks.castShadow = true;
+    trunks.receiveShadow = true;
+    puffs.castShadow = true;
+    puffs.receiveShadow = true;
+
     const dummy = new THREE.Object3D();
-    for (let i = 0; i < treeCoords.length; i++) {
-      dummy.position.set(treeCoords[i][0], 0, treeCoords[i][1]);
-      dummy.scale.setScalar(0.9 + (i % 3) * 0.12);
+    const cTmp = new THREE.Color();
+    let puffIdx = 0;
+    let brIdx = 0;
+    for (let i = 0; i < treeSpots.length; i++) {
+      const t = treeSpots[i];
+      const yaw = (i * 1.97) % (Math.PI * 2);
+
+      dummy.position.set(t.x, 0, t.z);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(t.scale, t.scale * (0.94 + (i % 3) * 0.08), t.scale);
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
-      canopies.setMatrixAt(i, dummy.matrix);
+
+      // Dos ramas visibles abiertas desde la mitad del tronco
+      for (let b = 0; b < 2; b++) {
+        const bAng = yaw + b * Math.PI * 1.05 + 0.35;
+        dummy.position.set(t.x, 2.9 * t.scale, t.z);
+        dummy.rotation.set(0.42 * (b === 0 ? 1 : -1), bAng, 0.52);
+        dummy.scale.setScalar(t.scale);
+        dummy.updateMatrix();
+        branches.setMatrixAt(brIdx++, dummy.matrix);
+      }
+
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      for (const [ox, oy, oz, pScale, shade] of puffOffsets) {
+        const wx = t.x + (ox * cosY - oz * sinY) * t.scale;
+        const wz = t.z + (ox * sinY + oz * cosY) * t.scale;
+        dummy.position.set(wx, oy * t.scale, wz);
+        dummy.rotation.set((i + puffIdx) * 0.4, yaw + puffIdx * 0.7, 0);
+        dummy.scale.set(t.scale * pScale, t.scale * pScale * 0.82, t.scale * pScale);
+        dummy.updateMatrix();
+        puffs.setMatrixAt(puffIdx, dummy.matrix);
+        cTmp.setHex(t.tint).multiplyScalar(shade);
+        puffs.setColorAt(puffIdx, cTmp);
+        puffIdx++;
+      }
     }
     trunks.instanceMatrix.needsUpdate = true;
-    canopies.instanceMatrix.needsUpdate = true;
+    branches.instanceMatrix.needsUpdate = true;
+    puffs.instanceMatrix.needsUpdate = true;
+    if (puffs.instanceColor) puffs.instanceColor.needsUpdate = true;
     trunks.computeBoundingSphere();
-    canopies.computeBoundingSphere();
-    root.add(trunks, canopies);
-    disposables.push(trunkGeo, trunkMat, canopyGeo, canopyMat);
+    branches.computeBoundingSphere();
+    puffs.computeBoundingSphere();
+    root.add(trunks, branches, puffs);
+    disposables.push(trunkGeo, branchGeo, trunkMat, puffGeo, canopyMat);
+  }
+
+  if (shrubSpots.length > 0) {
+    const shrubGeo = new THREE.IcosahedronGeometry(0.75, 1);
+    const shrubMat = new THREE.MeshStandardMaterial({
+      map: leafTex,
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.02,
+    });
+    const shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubSpots.length * 2);
+    shrubs.castShadow = true;
+    shrubs.receiveShadow = true;
+    const dummy = new THREE.Object3D();
+    const cTmp = new THREE.Color();
+    let si = 0;
+    for (let i = 0; i < shrubSpots.length; i++) {
+      const sh = shrubSpots[i];
+      for (let k = 0; k < 2; k++) {
+        dummy.position.set(sh.x + k * 0.65 - 0.3, 0.36 * sh.scale, sh.z + (k === 0 ? 0.2 : -0.18));
+        dummy.rotation.set(0, i * 1.1 + k * 2.1, 0);
+        dummy.scale.set(sh.scale * (1.15 - k * 0.22), sh.scale * (0.72 + k * 0.14), sh.scale * 0.95);
+        dummy.updateMatrix();
+        shrubs.setMatrixAt(si, dummy.matrix);
+        cTmp.setHex(sh.tint).multiplyScalar(k === 0 ? 0.92 : 1.08);
+        shrubs.setColorAt(si, cTmp);
+        si++;
+      }
+    }
+    shrubs.instanceMatrix.needsUpdate = true;
+    if (shrubs.instanceColor) shrubs.instanceColor.needsUpdate = true;
+    shrubs.computeBoundingSphere();
+    root.add(shrubs);
+    disposables.push(shrubGeo, shrubMat);
   }
 
   return {

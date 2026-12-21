@@ -38,6 +38,8 @@ export interface CharacterAnimInput {
   isSliding: boolean;
   isMantling: boolean;
   isGrappling: boolean;
+  grappleTargetWorld?: THREE.Vector3 | null;
+  grappleElapsed?: number;
   isAiming: boolean;
   isReloading: boolean;
   weaponId: PlayerWeaponId;
@@ -150,6 +152,8 @@ export function applyCharacterAnimState(
     hitImpulse: input.hitImpulse ?? 0,
     hitFlash: input.hitFlash ?? 0,
     grappleActive: input.isGrappling,
+    grappleTargetWorld: input.grappleTargetWorld ?? null,
+    grappleElapsed: input.grappleElapsed ?? 0,
     isReloading: input.isReloading,
   });
 

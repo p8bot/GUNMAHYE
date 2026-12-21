@@ -20,6 +20,8 @@ import {
   Pause,
   Move,
   Anchor,
+  Skull,
+  Activity,
 } from 'lucide-react';
 import {
   clampHudPosition,
@@ -173,11 +175,11 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
       case 'weapons':
         return (
           <div className="flex items-center gap-1 whitespace-nowrap rounded-xl border border-white/25 bg-[#0c1524]/85 p-1 text-[10px] font-bold text-slate-200">
-            <span className="rounded-lg bg-[#ff6a1a] px-2 py-1 text-white">RIFLE</span>
+            <span className="rounded-lg bg-[#ff6a1a] px-2 py-1 text-white">SNIPER</span>
             <span className="px-2 py-1">ESCOPETA</span>
             <span className="px-2 py-1">SMG</span>
             <span className="mx-0.5 h-4 w-[1px] bg-white/15" />
-            <span className="font-mono-tabular pr-1 text-[10px] text-white">28/28</span>
+            <span className="font-mono-tabular pr-1 text-[10px] text-white">6/6</span>
           </div>
         );
       case 'pause':
@@ -192,6 +194,36 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
           <div className="flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 border-cyan-300/75 bg-cyan-500/28 text-[8px] font-bold text-cyan-100">
             <Anchor className="h-5 w-5" />
             <span className="mt-0.5 leading-none">GANCHO</span>
+          </div>
+        );
+      case 'kills':
+        return (
+          <div className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/25 bg-[#0c1524]/88 px-2 py-1 text-[10px] text-slate-200">
+            <span className="flex items-center gap-1 font-mono-tabular font-bold text-amber-300">
+              <Skull className="h-3 w-3" />
+              12
+            </span>
+            <span className="text-white/20">·</span>
+            <span className="font-mono-tabular text-slate-300">2 bots</span>
+          </div>
+        );
+      case 'fps':
+        return (
+          <div className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-white/25 bg-[#0c1524]/88 px-2 py-1 text-[10px] font-bold text-emerald-300">
+            <Activity className="h-3 w-3 text-emerald-400" />
+            <span className="font-mono-tabular">60 FPS</span>
+          </div>
+        );
+      case 'minimap':
+        return (
+          <div className="relative flex h-[112px] w-[112px] items-center justify-center overflow-hidden rounded-full border-2 border-cyan-300/65 bg-[#091322]/90 shadow-lg">
+            <div className="h-[68px] w-[68px] rounded-full border border-sky-300/25" />
+            <span className="absolute top-1 text-[8px] font-extrabold text-amber-300">N</span>
+            <span className="absolute left-[34%] top-[28%] h-2.5 w-2.5 rounded-full bg-rose-500 ring-1 ring-white/80" />
+            <span className="absolute right-[24%] top-[58%] h-2.5 w-2.5 rounded-full bg-orange-500 ring-1 ring-white/80" />
+            <svg viewBox="0 0 16 16" className="absolute h-4 w-4 text-sky-300">
+              <path d="M8 2L12.5 13L8 10.6L3.5 13Z" fill="currentColor" stroke="#fff" strokeWidth="1" />
+            </svg>
           </div>
         );
     }

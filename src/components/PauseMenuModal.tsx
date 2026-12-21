@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { MAX_PRACTICE_BOTS, type BotBehavior } from '../game/core/botSystem';
 import type { PlaygroundHudSnapshot } from '../game/core/PlaygroundEngine';
+import type { AdsMode } from '../game/core/settingsStore';
 import { MAP_CATALOG, MAP_ORDER, type MapId } from '../game/world/mapDefs';
 
 interface PauseMenuModalProps {
@@ -31,6 +32,7 @@ interface PauseMenuModalProps {
   hud: PlaygroundHudSnapshot;
   muted: boolean;
   lookSensitivity: number;
+  adsMode: AdsMode;
   roomCode: string | null;
   connStatus: 'connecting' | 'connected' | 'disconnected';
   p2pStatus: 'idle' | 'hosting' | 'connected' | 'connecting' | 'error';
@@ -39,6 +41,7 @@ interface PauseMenuModalProps {
   onOpenLan: () => void;
   onOpenHudEditor: () => void;
   onSensitivityChange: (sens: number) => void;
+  onAdsModeChange: (mode: AdsMode) => void;
   onAddBot: () => void;
   onRemoveBot: () => void;
   onSetBehavior: (behavior: BotBehavior) => void;
@@ -69,6 +72,7 @@ export const PauseMenuModal: React.FC<PauseMenuModalProps> = ({
   hud,
   muted,
   lookSensitivity,
+  adsMode,
   roomCode,
   connStatus,
   p2pStatus,
@@ -77,6 +81,7 @@ export const PauseMenuModal: React.FC<PauseMenuModalProps> = ({
   onOpenLan,
   onOpenHudEditor,
   onSensitivityChange,
+  onAdsModeChange,
   onAddBot,
   onRemoveBot,
   onSetBehavior,
@@ -403,7 +408,7 @@ export const PauseMenuModal: React.FC<PauseMenuModalProps> = ({
                   </div>
                   <input
                     type="range"
-                    min={1}
+                    min={0.5}
                     max={10}
                     step={0.5}
                     value={grappleCooldown}
@@ -534,6 +539,39 @@ export const PauseMenuModal: React.FC<PauseMenuModalProps> = ({
                 onChange={(e) => onSensitivityChange(Number(e.target.value))}
                 className="w-full accent-[#ff6a1a]"
               />
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-200">Modo de apuntado (ADS)</span>
+                <span className="text-[10px] font-bold text-sky-300">
+                  {adsMode === 'toggle' ? 'Tocar' : 'Mantener'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onAdsModeChange('toggle')}
+                  className={`rounded-lg border py-2 text-xs font-bold transition ${
+                    adsMode === 'toggle'
+                      ? 'border-sky-300/80 bg-sky-500/25 text-white'
+                      : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  Tocar (Toggle)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAdsModeChange('hold')}
+                  className={`rounded-lg border py-2 text-xs font-bold transition ${
+                    adsMode === 'hold'
+                      ? 'border-sky-300/80 bg-sky-500/25 text-white'
+                      : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  Mantener (Hold)
+                </button>
+              </div>
             </div>
 
             <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-[11px] text-slate-300">

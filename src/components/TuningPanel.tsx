@@ -50,8 +50,6 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
           </span>
           <span className="hidden text-white/20 md:inline">·</span>
           <span className="hidden font-mono-tabular text-slate-300 md:inline">{hud.speedMs.toFixed(1)} m/s</span>
-          <span className="text-white/20">·</span>
-          <span className="font-mono-tabular text-emerald-300">{hud.fps} FPS</span>
         </div>
 
         <button

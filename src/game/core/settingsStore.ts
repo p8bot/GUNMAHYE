@@ -18,7 +18,10 @@ export type HudControlId =
   | 'reload'
   | 'grapple'
   | 'weapons'
-  | 'pause';
+  | 'pause'
+  | 'kills'
+  | 'fps'
+  | 'minimap';
 
 export interface HudControlConfig {
   x: number;       // centro X en % del ancho de pantalla (0..100)
@@ -48,6 +51,9 @@ export const HUD_CONTROL_META: Record<HudControlId, HudControlMeta> = {
   grapple: { id: 'grapple', label: 'Gancho', baseWidth: 58, baseHeight: 58, optional: true },
   weapons: { id: 'weapons', label: 'Selector de armas', baseWidth: 260, baseHeight: 40, optional: true },
   pause: { id: 'pause', label: 'Pausa', baseWidth: 74, baseHeight: 36, optional: false },
+  kills: { id: 'kills', label: 'Contador de Kills', baseWidth: 120, baseHeight: 30, optional: true },
+  fps: { id: 'fps', label: 'Indicador FPS', baseWidth: 92, baseHeight: 28, optional: true },
+  minimap: { id: 'minimap', label: 'Minimapa Radar', baseWidth: 112, baseHeight: 112, optional: true },
 };
 
 export const HUD_CONTROL_ORDER: HudControlId[] = [
@@ -60,6 +66,9 @@ export const HUD_CONTROL_ORDER: HudControlId[] = [
   'grapple',
   'weapons',
   'pause',
+  'kills',
+  'fps',
+  'minimap',
 ];
 
 const STORAGE_KEY = 'torque_bay_hud_layout_v1';
@@ -74,6 +83,9 @@ export const DEFAULT_HUD_LAYOUT: HudLayout = {
   grapple: { x: 65, y: 71, scale: 1.0, opacity: 0.95, visible: true },
   weapons: { x: 50, y: 7.5, scale: 1.0, opacity: 0.95, visible: true },
   pause: { x: 7, y: 7.5, scale: 1.0, opacity: 0.95, visible: true },
+  kills: { x: 10, y: 17.5, scale: 1.0, opacity: 0.92, visible: true },
+  fps: { x: 84, y: 7.5, scale: 1.0, opacity: 0.9, visible: true },
+  minimap: { x: 11, y: 36, scale: 0.95, opacity: 0.92, visible: true },
 };
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -166,15 +178,20 @@ export function resetHudLayout(): HudLayout {
 
 // ---- Configuración general de la app (nombre, sensibilidad, sonido, arma inicial, colores ninja) ----
 
+export type AdsMode = 'toggle' | 'hold';
+
 export interface AppSettings {
   playerName: string;
   lookSensitivity: number; // 0.4 .. 2.0
   muted: boolean;
   defaultWeapon: PlayerWeaponId;
   ninjaColors: AnimRigColors;
+  auraColor: string;
+  grappleColor: string;
+  adsMode: AdsMode;
   mapId: MapId;
   grappleEnabled: boolean;
-  grappleCooldown: number; // 3 .. 10 segundos
+  grappleCooldown: number; // 0.5 .. 10 segundos
 }
 
 const APP_SETTINGS_KEY = 'torque_bay_app_settings_v1';
@@ -193,10 +210,22 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     mask: '#2e3338',
     eye: '#2d96d6',
   },
+  auraColor: '#22d3ee',
+  grappleColor: '#38bdf8',
+  adsMode: 'toggle',
   mapId: 'rooftops',
   grappleEnabled: true,
-  grappleCooldown: 1.0,
+  grappleCooldown: 0.5,
 };
+
+const VALID_MAP_IDS: ReadonlySet<string> = new Set([
+  'patio',
+  'rooftops',
+  'warehouse',
+  'skyline',
+  'dojo',
+  'citadel',
+]);
 
 export function loadAppSettings(): AppSettings {
   if (typeof window === 'undefined') return { ...DEFAULT_APP_SETTINGS, ninjaColors: { ...DEFAULT_APP_SETTINGS.ninjaColors } };
@@ -208,9 +237,13 @@ export function loadAppSettings(): AppSettings {
       ? parsed.defaultWeapon
       : DEFAULT_APP_SETTINGS.defaultWeapon;
     const validMap: MapId =
-      parsed.mapId === 'patio' || parsed.mapId === 'rooftops' || parsed.mapId === 'warehouse'
-        ? parsed.mapId
+      typeof parsed.mapId === 'string' && VALID_MAP_IDS.has(parsed.mapId)
+        ? (parsed.mapId as MapId)
         : DEFAULT_APP_SETTINGS.mapId;
+    const validAdsMode: AdsMode =
+      parsed.adsMode === 'hold' || parsed.adsMode === 'toggle'
+        ? parsed.adsMode
+        : DEFAULT_APP_SETTINGS.adsMode;
     return {
       playerName: typeof parsed.playerName === 'string' && parsed.playerName.trim() ? parsed.playerName.slice(0, 16) : DEFAULT_APP_SETTINGS.playerName,
       lookSensitivity:
@@ -228,11 +261,18 @@ export function loadAppSettings(): AppSettings {
         mask: typeof parsed.ninjaColors?.mask === 'string' ? parsed.ninjaColors.mask : DEFAULT_APP_SETTINGS.ninjaColors.mask,
         eye: typeof parsed.ninjaColors?.eye === 'string' ? parsed.ninjaColors.eye : DEFAULT_APP_SETTINGS.ninjaColors.eye,
       },
+      auraColor: typeof parsed.auraColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.auraColor)
+        ? parsed.auraColor
+        : DEFAULT_APP_SETTINGS.auraColor,
+      grappleColor: typeof parsed.grappleColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.grappleColor)
+        ? parsed.grappleColor
+        : DEFAULT_APP_SETTINGS.grappleColor,
+      adsMode: validAdsMode,
       mapId: validMap,
       grappleEnabled: typeof parsed.grappleEnabled === 'boolean' ? parsed.grappleEnabled : DEFAULT_APP_SETTINGS.grappleEnabled,
       grappleCooldown:
         typeof parsed.grappleCooldown === 'number' && Number.isFinite(parsed.grappleCooldown)
-          ? clamp(parsed.grappleCooldown, 1.0, 10.0)
+          ? clamp(parsed.grappleCooldown, 0.5, 10.0)
           : DEFAULT_APP_SETTINGS.grappleCooldown,
     };
   } catch {

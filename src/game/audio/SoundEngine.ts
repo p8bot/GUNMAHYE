@@ -101,24 +101,43 @@ export class SoundEngine {
     const jitter = 0.93 + Math.random() * 0.14;
 
     if (weapon === 'shotgun') {
-      // 1. Boom sub-grave contundente
+      // 1. Boom sub-grave de alto impacto (Glorious Blaze KRM)
       const sub = this.ctx.createOscillator();
       const subG = this.ctx.createGain();
       sub.type = 'sine';
-      sub.frequency.setValueAtTime(160 * jitter, now);
-      sub.frequency.exponentialRampToValueAtTime(34, now + 0.18);
-      subG.gain.setValueAtTime(0.46, now);
-      subG.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+      sub.frequency.setValueAtTime(188 * jitter, now);
+      sub.frequency.exponentialRampToValueAtTime(26, now + 0.28);
+      subG.gain.setValueAtTime(0.58, now);
+      subG.gain.exponentialRampToValueAtTime(0.001, now + 0.31);
       sub.connect(subG);
       subG.connect(this.out);
       sub.start(now);
-      sub.stop(now + 0.23);
+      sub.stop(now + 0.33);
 
-      // 2. Estallido ancho de pólvora y cuerpo grave
-      this.playFilteredNoise('lowpass', 2400 * jitter, 0.7, 0.22, 0.42, 340);
-      this.playFilteredNoise('highpass', 1100 * jitter, 0.9, 0.095, 0.22);
+      // 2. Rugido de pólvora y aliento de dragón (capas grave + crepitación media + chasquido agudo)
+      this.playFilteredNoise('lowpass', 2600 * jitter, 0.75, 0.3, 0.48, 220);
+      this.playFilteredNoise('bandpass', 1480 * jitter, 1.15, 0.26, 0.28, 460);
+      this.playFilteredNoise('highpass', 1350 * jitter, 0.9, 0.11, 0.25);
 
-      // 3. Acción de corredera ("chk-chk") ~0.27s después del tiro
+      // 3. Cola metálica incandescente sutil
+      const flare = this.ctx.createOscillator();
+      const flareG = this.ctx.createGain();
+      flare.type = 'sawtooth';
+      flare.frequency.setValueAtTime(420 * jitter, now);
+      flare.frequency.exponentialRampToValueAtTime(92, now + 0.22);
+      const flareLp = this.ctx.createBiquadFilter();
+      flareLp.type = 'lowpass';
+      flareLp.frequency.setValueAtTime(1600, now);
+      flareLp.frequency.exponentialRampToValueAtTime(260, now + 0.22);
+      flareG.gain.setValueAtTime(0.11, now);
+      flareG.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      flare.connect(flareLp);
+      flareLp.connect(flareG);
+      flareG.connect(this.out);
+      flare.start(now);
+      flare.stop(now + 0.25);
+
+      // 4. Acción de corredera metálica doble ("CHK-CHK") con clic de resorte
       const pumpClick = (offset: number, startF: number, endF: number, dur: number, vol: number) => {
         if (!this.ctx || !this.out) return;
         const o = this.ctx.createOscillator();
@@ -127,14 +146,30 @@ export class SoundEngine {
         o.frequency.setValueAtTime(startF, now + offset);
         o.frequency.exponentialRampToValueAtTime(endF, now + offset + dur);
         g.gain.setValueAtTime(vol, now + offset);
-        g.gain.exponentialRampToValueAtTime(0.001, now + offset + dur + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, now + offset + dur + 0.015);
         o.connect(g);
         g.connect(this.out);
         o.start(now + offset);
-        o.stop(now + offset + dur + 0.02);
+        o.stop(now + offset + dur + 0.025);
+        const r = this.ctx.createBufferSource();
+        if (this.noiseBuf) {
+          r.buffer = this.noiseBuf;
+          const bf = this.ctx.createBiquadFilter();
+          bf.type = 'bandpass';
+          bf.frequency.value = offset < 0.3 ? 1900 : 2500;
+          bf.Q.value = 3.5;
+          const rg = this.ctx.createGain();
+          rg.gain.setValueAtTime(vol * 0.55, now + offset);
+          rg.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+          r.connect(bf);
+          bf.connect(rg);
+          rg.connect(this.out);
+          r.start(now + offset, Math.random() * 0.6);
+          r.stop(now + offset + dur + 0.015);
+        }
       };
-      pumpClick(0.26, 760, 290, 0.055, 0.13);
-      pumpClick(0.36, 380, 920, 0.05, 0.12);
+      pumpClick(0.25, 860, 260, 0.06, 0.16);
+      pumpClick(0.37, 360, 1080, 0.055, 0.15);
     } else if (weapon === 'smg') {
       const sub = this.ctx.createOscillator();
       const subG = this.ctx.createGain();
@@ -149,34 +184,55 @@ export class SoundEngine {
       sub.stop(now + 0.05);
       this.playFilteredNoise('bandpass', 2400 * jitter, 1.6, 0.055, 0.2, 850);
     } else if (weapon === 'autocannon') {
-      // 1. Golpe grave en el pecho
+      // Sniper de alto impacto: estallido supersónico seco + sub-grave profundo + ciclo de cerrojo
       const sub = this.ctx.createOscillator();
       const subG = this.ctx.createGain();
       sub.type = 'sine';
-      sub.frequency.setValueAtTime(195 * jitter, now);
-      sub.frequency.exponentialRampToValueAtTime(48, now + 0.065);
-      subG.gain.setValueAtTime(0.32, now);
-      subG.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+      sub.frequency.setValueAtTime(220 * jitter, now);
+      sub.frequency.exponentialRampToValueAtTime(30, now + 0.34);
+      subG.gain.setValueAtTime(0.62, now);
+      subG.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
       sub.connect(subG);
       subG.connect(this.out);
       sub.start(now);
-      sub.stop(now + 0.08);
+      sub.stop(now + 0.4);
 
-      // 2. Estallido seco de pólvora (bandpass)
-      this.playFilteredNoise('bandpass', 1850 * jitter, 1.3, 0.085, 0.28, 620);
+      // Látigo supersónico agudo + cuerpo de pólvora + eco lejano
+      this.playFilteredNoise('highpass', 1800 * jitter, 0.85, 0.09, 0.34, 900);
+      this.playFilteredNoise('bandpass', 1550 * jitter, 1.0, 0.24, 0.42, 320);
+      this.playFilteredNoise('lowpass', 920 * jitter, 0.7, 0.48, 0.28, 120);
 
-      // 3. Chasquido metálico del cerrojo
+      // Chasquido metálico inmediato del disparo
       const snap = this.ctx.createOscillator();
       const snapG = this.ctx.createGain();
-      snap.type = 'triangle';
-      snap.frequency.setValueAtTime(2400 * jitter, now);
-      snap.frequency.exponentialRampToValueAtTime(520, now + 0.022);
-      snapG.gain.setValueAtTime(0.14, now);
-      snapG.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+      snap.type = 'sawtooth';
+      snap.frequency.setValueAtTime(3100 * jitter, now);
+      snap.frequency.exponentialRampToValueAtTime(360, now + 0.036);
+      snapG.gain.setValueAtTime(0.16, now);
+      snapG.gain.exponentialRampToValueAtTime(0.001, now + 0.044);
       snap.connect(snapG);
       snapG.connect(this.out);
       snap.start(now);
-      snap.stop(now + 0.032);
+      snap.stop(now + 0.05);
+
+      // Ciclo mecánico del cerrojo ("chk-clack")
+      const boltStep = (offset: number, startF: number, endF: number, dur: number, vol: number) => {
+        if (!this.ctx || !this.out) return;
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(startF, now + offset);
+        o.frequency.exponentialRampToValueAtTime(endF, now + offset + dur);
+        g.gain.setValueAtTime(vol, now + offset);
+        g.gain.exponentialRampToValueAtTime(0.001, now + offset + dur + 0.015);
+        o.connect(g);
+        g.connect(this.out);
+        o.start(now + offset);
+        o.stop(now + offset + dur + 0.025);
+      };
+      boltStep(0.32, 1380, 620, 0.05, 0.13);
+      boltStep(0.45, 760, 1650, 0.055, 0.14);
+      boltStep(0.56, 1120, 420, 0.045, 0.12);
     } else if (weapon === 'rockets') {
       // Ignición grave + whoosh presurizado
       const thump = this.ctx.createOscillator();
@@ -239,22 +295,98 @@ export class SoundEngine {
     this.playFilteredNoise('bandpass', 950 + Math.random() * 260, 1.5, 0.075, 0.16 * falloff, 380, pan);
   }
 
-  // Hitmarker táctico nítido (campana aguda en headshot)
-  playHitmarker(headshot = false) {
+  // Hitmarker táctico nítido y diferenciado: cuerpo / cabeza (crítico) / eliminación
+  playHitmarker(kind: boolean | 'body' | 'head' | 'kill' = 'body') {
     if (this.muted || !this.ctx || !this.out) return;
     const now = this.ctx.currentTime;
-    this.playFilteredNoise('bandpass', headshot ? 3200 : 2400, 3.2, 0.032, headshot ? 0.24 : 0.18);
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = headshot ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(headshot ? 1680 : 980, now);
-    osc.frequency.exponentialRampToValueAtTime(headshot ? 2350 : 620, now + (headshot ? 0.08 : 0.035));
-    g.gain.setValueAtTime(headshot ? 0.2 : 0.12, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + (headshot ? 0.1 : 0.045));
-    osc.connect(g);
-    g.connect(this.out);
-    osc.start(now);
-    osc.stop(now + (headshot ? 0.11 : 0.05));
+    const resolved: 'body' | 'head' | 'kill' =
+      kind === true ? 'head' : kind === false ? 'body' : kind;
+
+    if (resolved === 'body') {
+      // Sonido seco, corto y satisfactorio de impacto en cuerpo ("tick-thud")
+      this.playFilteredNoise('bandpass', 2650, 3.8, 0.028, 0.24, 1400);
+      const tick = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      tick.type = 'triangle';
+      tick.frequency.setValueAtTime(1180, now);
+      tick.frequency.exponentialRampToValueAtTime(420, now + 0.032);
+      tg.gain.setValueAtTime(0.22, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+      tick.connect(tg);
+      tg.connect(this.out);
+      tick.start(now);
+      tick.stop(now + 0.045);
+      return;
+    }
+
+    if (resolved === 'head') {
+      // Crítico / Headshot: doble ping metálico cristalino + chasquido seco
+      this.playFilteredNoise('highpass', 3200, 1.4, 0.035, 0.24);
+      const ping1 = this.ctx.createOscillator();
+      const g1 = this.ctx.createGain();
+      ping1.type = 'triangle';
+      ping1.frequency.setValueAtTime(1920, now);
+      ping1.frequency.exponentialRampToValueAtTime(2680, now + 0.065);
+      g1.gain.setValueAtTime(0.26, now);
+      g1.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      ping1.connect(g1);
+      g1.connect(this.out);
+      ping1.start(now);
+      ping1.stop(now + 0.12);
+
+      const ping2 = this.ctx.createOscillator();
+      const g2 = this.ctx.createGain();
+      ping2.type = 'sine';
+      ping2.frequency.setValueAtTime(3280, now + 0.018);
+      ping2.frequency.exponentialRampToValueAtTime(3520, now + 0.11);
+      g2.gain.setValueAtTime(0.001, now);
+      g2.gain.linearRampToValueAtTime(0.18, now + 0.022);
+      g2.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      ping2.connect(g2);
+      g2.connect(this.out);
+      ping2.start(now + 0.018);
+      ping2.stop(now + 0.17);
+      return;
+    }
+
+    // Eliminación (Kill): crujido táctico + pop sub-grave + doble confirmación aguda ascendente
+    this.playFilteredNoise('bandpass', 2200, 2.2, 0.07, 0.3, 980);
+    const pop = this.ctx.createOscillator();
+    const popG = this.ctx.createGain();
+    pop.type = 'sine';
+    pop.frequency.setValueAtTime(260, now);
+    pop.frequency.exponentialRampToValueAtTime(64, now + 0.11);
+    popG.gain.setValueAtTime(0.32, now);
+    popG.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    pop.connect(popG);
+    popG.connect(this.out);
+    pop.start(now);
+    pop.stop(now + 0.14);
+
+    const k1 = this.ctx.createOscillator();
+    const kg1 = this.ctx.createGain();
+    k1.type = 'triangle';
+    k1.frequency.setValueAtTime(1046, now);
+    k1.frequency.exponentialRampToValueAtTime(1318, now + 0.08);
+    kg1.gain.setValueAtTime(0.22, now);
+    kg1.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    k1.connect(kg1);
+    kg1.connect(this.out);
+    k1.start(now);
+    k1.stop(now + 0.15);
+
+    const k2 = this.ctx.createOscillator();
+    const kg2 = this.ctx.createGain();
+    k2.type = 'sine';
+    k2.frequency.setValueAtTime(1568, now + 0.055);
+    k2.frequency.exponentialRampToValueAtTime(2093, now + 0.16);
+    kg2.gain.setValueAtTime(0.001, now);
+    kg2.gain.linearRampToValueAtTime(0.24, now + 0.062);
+    kg2.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    k2.connect(kg2);
+    kg2.connect(this.out);
+    k2.start(now + 0.055);
+    k2.stop(now + 0.29);
   }
 
   // Recarga mecánica de dos tiempos (extraer cargador + cerrojo)
@@ -321,6 +453,48 @@ export class SoundEngine {
     this.connectWithPan(gain, pan);
     osc.start(now);
     osc.stop(now + 0.52);
+  }
+
+  // Efecto sonoro legendario al eliminar con la Glorious Blaze KRM (~2.2s de cola)
+  playBlazeKill(pan = 0) {
+    if (this.muted || !this.ctx || !this.out) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Impacto sub-grave descendente
+    const sub = this.ctx.createOscillator();
+    const subG = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(165, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + 0.65);
+    subG.gain.setValueAtTime(0.42, now);
+    subG.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    sub.connect(subG);
+    this.connectWithPan(subG, pan);
+    sub.start(now);
+    sub.stop(now + 0.75);
+
+    // 2. Llamarada ascendente + viento ardiente (~1.6s)
+    this.playFilteredNoise('bandpass', 420, 0.9, 0.95, 0.3, 2100, pan);
+    this.playFilteredNoise('highpass', 1800, 0.7, 0.55, 0.14, 900, pan);
+
+    // 3. Acorde/campana dorada brillante (confirmación mítica de baja)
+    const notes = [587.33, 880, 1174.66]; // D5 - A5 - D6
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.out) return;
+      const start = now + idx * 0.055;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = idx === 2 ? 'sine' : 'triangle';
+      o.frequency.setValueAtTime(freq, start);
+      o.frequency.exponentialRampToValueAtTime(freq * 1.015, start + 0.85);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(idx === 0 ? 0.16 : 0.12, start + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 1.05 + idx * 0.15);
+      o.connect(g);
+      this.connectWithPan(g, pan);
+      o.start(start);
+      o.stop(start + 1.25 + idx * 0.15);
+    });
   }
 
   playImpact(strength = 0.6, pan = 0) {

@@ -4,7 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, Radio, Shield, Skull, Volume2, VolumeX, X } from 'lucide-react';
+import { Minus, Plus, Shield, Volume2, VolumeX, X } from 'lucide-react';
 import {
   DEFAULT_VEHICLE_CONFIG,
   type ClientMessage,
@@ -30,6 +30,7 @@ import {
   loadHudLayout,
   saveAppSettings,
   saveHudLayout,
+  type AdsMode,
   type AppSettings,
   type HudLayout,
 } from './game/core/settingsStore';
@@ -51,6 +52,7 @@ const INITIAL_HUD: PlaygroundHudSnapshot = {
   speedMs: 0,
   grounded: true,
   adsActive: false,
+  sniperScoped: false,
   slideCooldownRatio: 0,
   hitmarker: 0,
   hitmarkerKind: 'none',
@@ -80,6 +82,11 @@ const INITIAL_HUD: PlaygroundHudSnapshot = {
   damageDirAngle: 0,
   damageDirFlash: 0,
   customMapName: null,
+  playerX: 0,
+  playerY: 0,
+  playerZ: 0,
+  playerYaw: Math.PI,
+  radarEnemies: [],
 };
 
 interface KillFeedEntry {
@@ -162,8 +169,10 @@ export default function App() {
       ninjaHairColor: appSettings.ninjaColors.hair,
       ninjaMaskColor: appSettings.ninjaColors.mask,
       ninjaEyeColor: appSettings.ninjaColors.eye,
+      auraColor: appSettings.auraColor,
+      grappleColor: appSettings.grappleColor,
     }),
-    [appSettings.ninjaColors]
+    [appSettings.ninjaColors, appSettings.auraColor, appSettings.grappleColor]
   );
 
   const persistSettings = useCallback((updater: (prev: AppSettings) => AppSettings) => {
@@ -199,6 +208,8 @@ export default function App() {
     engine.setLookSensitivity(initial.lookSensitivity);
     engine.sound.setMuted(initial.muted);
     engine.setRigColors(initial.ninjaColors);
+    engine.setAuraColor(initial.auraColor);
+    engine.setGrappleColor(initial.grappleColor);
     engine.selectWeapon(initial.defaultWeapon);
     engine.setMap(initial.mapId);
     engine.setGrappleConfig({
@@ -444,6 +455,9 @@ export default function App() {
         isAiming: snap.isAiming,
         isReloading: snap.isReloading,
         isGrappling: snap.isGrappling,
+        grappleAx: snap.grappleAx,
+        grappleAy: snap.grappleAy,
+        grappleAz: snap.grappleAz,
         firePulse: snap.firePulse,
       };
       if (activeNetKindRef.current === 'lan') {
@@ -463,13 +477,72 @@ export default function App() {
     [persistSettings]
   );
 
+  const sendProfileUpdate = useCallback((next: AppSettings) => {
+    if (!roomCodeRef.current) return;
+    const msg: ClientMessage = {
+      type: 'update_profile',
+      playerName: next.playerName.trim() || 'Ninja',
+      vehicle: {
+        ...DEFAULT_VEHICLE_CONFIG,
+        ninjaSuitColor: next.ninjaColors.suit,
+        ninjaBeltColor: next.ninjaColors.belt,
+        ninjaSkinColor: next.ninjaColors.skin,
+        ninjaBladeColor: next.ninjaColors.blade,
+        ninjaHairColor: next.ninjaColors.hair,
+        ninjaMaskColor: next.ninjaColors.mask,
+        ninjaEyeColor: next.ninjaColors.eye,
+        auraColor: next.auraColor,
+        grappleColor: next.grappleColor,
+      },
+    };
+    if (activeNetKindRef.current === 'lan') {
+      netRef.current?.send(msg);
+    } else if (activeNetKindRef.current === 'p2p') {
+      p2pRef.current?.send(msg);
+    }
+  }, []);
+
   const handleColorsChange = useCallback(
     (partial: Partial<AnimRigColors>) => {
       persistSettings((prev) => {
         const nextColors = { ...prev.ninjaColors, ...partial };
         engineRef.current?.setRigColors(nextColors);
-        return { ...prev, ninjaColors: nextColors };
+        const next = { ...prev, ninjaColors: nextColors };
+        sendProfileUpdate(next);
+        return next;
       });
+    },
+    [persistSettings, sendProfileUpdate]
+  );
+
+  const handleAuraColorChange = useCallback(
+    (hex: string) => {
+      engineRef.current?.setAuraColor(hex);
+      persistSettings((prev) => {
+        const next = { ...prev, auraColor: hex };
+        sendProfileUpdate(next);
+        return next;
+      });
+    },
+    [persistSettings, sendProfileUpdate]
+  );
+
+  const handleGrappleColorChange = useCallback(
+    (hex: string) => {
+      engineRef.current?.setGrappleColor(hex);
+      persistSettings((prev) => {
+        const next = { ...prev, grappleColor: hex };
+        sendProfileUpdate(next);
+        return next;
+      });
+    },
+    [persistSettings, sendProfileUpdate]
+  );
+
+  const handleAdsModeChange = useCallback(
+    (adsMode: AdsMode) => {
+      engineRef.current?.clearAdsToggle();
+      persistSettings((prev) => ({ ...prev, adsMode }));
     },
     [persistSettings]
   );
@@ -696,11 +769,15 @@ export default function App() {
         <CharacterModal
           open={showCharacterModal}
           colors={appSettings.ninjaColors}
+          auraColor={appSettings.auraColor}
+          grappleColor={appSettings.grappleColor}
           weaponId={hud.weaponId}
           customModelName={customModelName}
           modelError={modelError}
           loadingModel={loadingModel}
           onColorsChange={handleColorsChange}
+          onAuraColorChange={handleAuraColorChange}
+          onGrappleColorChange={handleGrappleColorChange}
           onImportModel={async (file) => {
             setModelError(null);
             setLoadingModel(true);
@@ -846,6 +923,40 @@ export default function App() {
                 />
               </div>
 
+              {/* Modo de apuntado (ADS) */}
+              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                <div className="mb-1.5 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-200">Modo de apuntado (ADS)</span>
+                  <span className="text-[10px] font-bold text-sky-300">
+                    {appSettings.adsMode === 'toggle' ? 'Tocar' : 'Mantener'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleAdsModeChange('toggle')}
+                    className={`rounded-lg border py-1.5 text-[11px] font-bold transition ${
+                      appSettings.adsMode === 'toggle'
+                        ? 'border-sky-300/80 bg-sky-500/25 text-white'
+                        : 'border-white/10 bg-white/[0.03] text-slate-300'
+                    }`}
+                  >
+                    Tocar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAdsModeChange('hold')}
+                    className={`rounded-lg border py-1.5 text-[11px] font-bold transition ${
+                      appSettings.adsMode === 'hold'
+                        ? 'border-sky-300/80 bg-sky-500/25 text-white'
+                        : 'border-white/10 bg-white/[0.03] text-slate-300'
+                    }`}
+                  >
+                    Mantener
+                  </button>
+                </div>
+              </div>
+
               {/* Sonido y sombras */}
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -876,28 +987,8 @@ export default function App() {
       {/* ===== ESTADO: JUGANDO ===== */}
       {mode === 'playing' && (
         <>
-          {/* Contador mínimo de bajas / bots + sala LAN/P2P + barra de vida propia */}
+          {/* Barra de vida propia + escudo de aparición (Kills y FPS ahora son movibles desde el Editor de HUD) */}
           <div className="pointer-events-none fixed left-3 top-[58px] z-10 flex flex-col gap-1.5">
-            <div className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/82 px-2 py-1 text-[10px] text-slate-200">
-              <span className="flex items-center gap-1 font-mono-tabular font-bold text-amber-300">
-                <Skull className="h-3 w-3" />
-                {hud.kills}
-              </span>
-              <span className="text-white/20">·</span>
-              <span className="font-mono-tabular text-slate-300">{hud.botCount} bots</span>
-              {currentRoomCode && (
-                <>
-                  <span className="text-white/20">·</span>
-                  <span className="flex items-center gap-1 font-mono-tabular font-bold text-sky-300">
-                    <Radio className="h-3 w-3" />
-                    {currentRoomCode}
-                    {roomPlayerCount > 0 ? ` (${roomPlayerCount})` : ''}
-                  </span>
-                </>
-              )}
-            </div>
-
-            {/* Barra de vida propia + escudo de aparición */}
             <div className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/82 px-2 py-1">
               <div className="h-2 w-24 overflow-hidden rounded-full bg-white/15">
                 <div
@@ -963,55 +1054,106 @@ export default function App() {
             </div>
           )}
 
-          {/* Mira minimalista siempre centrada + hitmarker diferenciado */}
-          <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
-            <div
-              className="relative flex items-center justify-center transition-transform duration-75"
-              style={{
-                width: hud.weaponId === 'shotgun' ? (hud.adsActive ? 28 : 40) : hud.adsActive ? 18 : 28,
-                height: hud.weaponId === 'shotgun' ? (hud.adsActive ? 28 : 40) : hud.adsActive ? 18 : 28,
-              }}
-            >
-              <span
-                className={`absolute left-1/2 top-0 h-1.5 w-[2px] -translate-x-1/2 rounded-full ${
-                  hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
-                }`}
+          {/* Mira telescópica de Sniper (solo tras terminar de levantar la DL Q33-Zealot en 1P) */}
+          {hud.sniperScoped ? (
+            <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
+              {/* Viñeta circular oscura de la mira óptica */}
+              <div
+                className="absolute inset-0"
+                style={{
+                  background:
+                    'radial-gradient(circle at 50% 50%, transparent 0%, transparent 29vh, rgba(5, 10, 18, 0.88) 33vh, rgba(2, 5, 10, 0.98) 46vh)',
+                }}
               />
-              <span
-                className={`absolute bottom-0 left-1/2 h-1.5 w-[2px] -translate-x-1/2 rounded-full ${
-                  hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
-                }`}
-              />
-              <span
-                className={`absolute left-0 top-1/2 h-[2px] w-1.5 -translate-y-1/2 rounded-full ${
-                  hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
-                }`}
-              />
-              <span
-                className={`absolute right-0 top-1/2 h-[2px] w-1.5 -translate-y-1/2 rounded-full ${
-                  hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
-                }`}
-              />
-              <span className={`h-1 w-1 rounded-full ${hud.adsActive ? 'bg-sky-300' : 'bg-white/90'}`} />
-              {hud.grappleEnabled && hud.grappleInRange && !hud.grappleActive && (
-                <span
-                  className={`pointer-events-none absolute -inset-2 rounded-full border ${
-                    hud.grappleIsLedge ? 'border-cyan-300/85' : 'border-sky-300/60'
-                  }`}
-                />
-              )}
+              {/* Aro óptico exterior */}
+              <div className="absolute left-1/2 top-1/2 h-[60vh] w-[60vh] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-sky-200/35 shadow-[inset_0_0_24px_rgba(56,189,248,0.18)]" />
+              {/* Líneas de retícula con marcas mil-dot */}
+              <svg
+                viewBox="0 0 200 200"
+                className="absolute left-1/2 top-1/2 h-[60vh] w-[60vh] -translate-x-1/2 -translate-y-1/2 text-sky-200/85"
+              >
+                <line x1="0" y1="100" x2="90" y2="100" stroke="currentColor" strokeWidth="0.6" />
+                <line x1="110" y1="100" x2="200" y2="100" stroke="currentColor" strokeWidth="0.6" />
+                <line x1="100" y1="0" x2="100" y2="90" stroke="currentColor" strokeWidth="0.6" />
+                <line x1="100" y1="110" x2="100" y2="200" stroke="currentColor" strokeWidth="0.6" />
+                <line x1="0" y1="100" x2="48" y2="100" stroke="#0c1524" strokeWidth="2.2" />
+                <line x1="152" y1="100" x2="200" y2="100" stroke="#0c1524" strokeWidth="2.2" />
+                <line x1="100" y1="152" x2="100" y2="200" stroke="#0c1524" strokeWidth="2.2" />
+                {/* Mil-dots */}
+                <circle cx="80" cy="100" r="0.8" fill="currentColor" />
+                <circle cx="70" cy="100" r="0.8" fill="currentColor" />
+                <circle cx="120" cy="100" r="0.8" fill="currentColor" />
+                <circle cx="130" cy="100" r="0.8" fill="currentColor" />
+                <circle cx="100" cy="120" r="0.8" fill="currentColor" />
+                <circle cx="100" cy="130" r="0.8" fill="currentColor" />
+                <circle cx="100" cy="140" r="0.8" fill="currentColor" />
+                {/* Punto central */}
+                <circle cx="100" cy="100" r="1.1" fill="#38bdf8" />
+              </svg>
               {hud.hitmarker > 0 && (
-                <svg viewBox="0 0 24 24" className={`absolute h-7 w-7 ${hitmarkerColor}`}>
-                  <path
-                    d="M4 4l5 5M20 4l-5 5M4 20l5-5M20 20l-5-5"
-                    stroke="currentColor"
-                    strokeWidth={hud.hitmarkerKind === 'kill' ? '2.8' : '2.3'}
-                    strokeLinecap="round"
-                  />
-                </svg>
+                <div className="fixed inset-0 flex items-center justify-center">
+                  <svg viewBox="0 0 24 24" className={`h-8 w-8 ${hitmarkerColor}`}>
+                    <path
+                      d="M4 4l5 5M20 4l-5 5M4 20l5-5M20 20l-5-5"
+                      stroke="currentColor"
+                      strokeWidth={hud.hitmarkerKind === 'kill' ? '2.8' : '2.3'}
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </div>
               )}
             </div>
-          </div>
+          ) : (
+            /* Mira minimalista siempre centrada + hitmarker diferenciado */
+            <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
+              <div
+                className="relative flex items-center justify-center transition-transform duration-75"
+                style={{
+                  width: hud.weaponId === 'shotgun' ? (hud.adsActive ? 28 : 40) : hud.adsActive ? 18 : 28,
+                  height: hud.weaponId === 'shotgun' ? (hud.adsActive ? 28 : 40) : hud.adsActive ? 18 : 28,
+                }}
+              >
+                <span
+                  className={`absolute left-1/2 top-0 h-1.5 w-[2px] -translate-x-1/2 rounded-full ${
+                    hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
+                  }`}
+                />
+                <span
+                  className={`absolute bottom-0 left-1/2 h-1.5 w-[2px] -translate-x-1/2 rounded-full ${
+                    hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
+                  }`}
+                />
+                <span
+                  className={`absolute left-0 top-1/2 h-[2px] w-1.5 -translate-y-1/2 rounded-full ${
+                    hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
+                  }`}
+                />
+                <span
+                  className={`absolute right-0 top-1/2 h-[2px] w-1.5 -translate-y-1/2 rounded-full ${
+                    hud.adsActive ? 'bg-sky-300' : 'bg-white/85'
+                  }`}
+                />
+                <span className={`h-1 w-1 rounded-full ${hud.adsActive ? 'bg-sky-300' : 'bg-white/90'}`} />
+                {hud.grappleEnabled && hud.grappleInRange && !hud.grappleActive && (
+                  <span
+                    className={`pointer-events-none absolute -inset-2 rounded-full border ${
+                      hud.grappleIsLedge ? 'border-cyan-300/85' : 'border-sky-300/60'
+                    }`}
+                  />
+                )}
+                {hud.hitmarker > 0 && (
+                  <svg viewBox="0 0 24 24" className={`absolute h-7 w-7 ${hitmarkerColor}`}>
+                    <path
+                      d="M4 4l5 5M20 4l-5 5M4 20l5-5M20 20l-5-5"
+                      stroke="currentColor"
+                      strokeWidth={hud.hitmarkerKind === 'kill' ? '2.8' : '2.3'}
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                )}
+              </div>
+            </div>
+          )}
 
           <TuningPanel
             hud={hud}
@@ -1029,6 +1171,7 @@ export default function App() {
       <TouchControls
         visible={mode === 'playing'}
         layout={hudLayout}
+        adsMode={appSettings.adsMode}
         adsActive={hud.adsActive}
         reloading={hud.reloading}
         reloadRatio={hud.reloadRatio}
@@ -1036,6 +1179,11 @@ export default function App() {
         weaponId={hud.weaponId}
         ammo={hud.ammo}
         magSize={hud.magSize}
+        kills={hud.kills}
+        botCount={hud.botCount}
+        fps={hud.fps}
+        roomCode={currentRoomCode}
+        roomPlayerCount={roomPlayerCount}
         onTouchChange={(p) => engineRef.current?.setTouchInput(p)}
         onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
         onToggleAds={() => engineRef.current?.toggleAds()}
@@ -1051,6 +1199,12 @@ export default function App() {
         grappleCooldownLeft={hud.grappleCooldownLeft}
         grappleIsLedge={hud.grappleIsLedge}
         onGrapple={() => engineRef.current?.triggerGrapple()}
+        mapId={hud.mapId}
+        playerX={hud.playerX}
+        playerY={hud.playerY}
+        playerZ={hud.playerZ}
+        playerYaw={hud.playerYaw}
+        radarEnemies={hud.radarEnemies}
       />
 
       {/* ===== ESTADO: PAUSA ===== */}
@@ -1059,6 +1213,7 @@ export default function App() {
         hud={hud}
         muted={appSettings.muted}
         lookSensitivity={appSettings.lookSensitivity}
+        adsMode={appSettings.adsMode}
         roomCode={currentRoomCode}
         connStatus={connStatus}
         p2pStatus={p2pStatus}
@@ -1070,6 +1225,7 @@ export default function App() {
         }}
         onOpenHudEditor={() => handleOpenHudEditor('paused')}
         onSensitivityChange={handleSensitivityChange}
+        onAdsModeChange={handleAdsModeChange}
         onAddBot={() => engineRef.current?.addBot()}
         onRemoveBot={() => engineRef.current?.removeBot()}
         onSetBehavior={(b) => engineRef.current?.setBotBehavior(b)}

@@ -212,6 +212,8 @@ function sanitizeVehicle(raw?: Partial<VehicleConfig>): VehicleConfig {
     ninjaHairColor: colorOk(raw?.ninjaHairColor, DEFAULT_VEHICLE_CONFIG.ninjaHairColor || '#c8c5bf'),
     ninjaMaskColor: colorOk(raw?.ninjaMaskColor, DEFAULT_VEHICLE_CONFIG.ninjaMaskColor || '#2e3338'),
     ninjaEyeColor: colorOk(raw?.ninjaEyeColor, DEFAULT_VEHICLE_CONFIG.ninjaEyeColor || '#2d96d6'),
+    auraColor: colorOk(raw?.auraColor, DEFAULT_VEHICLE_CONFIG.auraColor || '#22d3ee'),
+    grappleColor: colorOk(raw?.grappleColor, DEFAULT_VEHICLE_CONFIG.grappleColor || '#38bdf8'),
   };
 }
 
@@ -253,6 +255,9 @@ function serializePlayer(p: ServerPlayer): PlayerNetState {
     isAiming: p.isAiming,
     isReloading: p.isReloading,
     isGrappling: p.isGrappling,
+    grappleAx: p.grappleAx,
+    grappleAy: p.grappleAy,
+    grappleAz: p.grappleAz,
     firePulse: p.firePulse,
     spawnProtected: Date.now() < p.spawnProtectedUntil,
     skinId: p.skinId,
@@ -862,6 +867,9 @@ async function startServer() {
         if (typeof msg.isAiming === 'boolean') player.isAiming = msg.isAiming;
         if (typeof msg.isReloading === 'boolean') player.isReloading = msg.isReloading;
         if (typeof msg.isGrappling === 'boolean') player.isGrappling = msg.isGrappling;
+        if (typeof msg.grappleAx === 'number' && Number.isFinite(msg.grappleAx)) player.grappleAx = clamp(msg.grappleAx, ARENA_LIMIT + 40);
+        if (typeof msg.grappleAy === 'number' && Number.isFinite(msg.grappleAy)) player.grappleAy = clamp(msg.grappleAy, 80);
+        if (typeof msg.grappleAz === 'number' && Number.isFinite(msg.grappleAz)) player.grappleAz = clamp(msg.grappleAz, ARENA_LIMIT + 40);
         if (typeof msg.firePulse === 'number' && Number.isFinite(msg.firePulse)) {
           player.firePulse = Math.max(0, Math.floor(msg.firePulse));
         }
@@ -930,9 +938,9 @@ async function startServer() {
         const target = room.players.get(msg.targetId);
         if (!target || !target.alive || target.id === player.id) return;
         // Validación básica de rango/cadencia y daño máximo permitido por arma FFA
-        const maxDmg = msg.weaponId === 'shotgun' ? 165 : msg.weaponId === 'rifle' ? 48 : 30;
+        const maxDmg = msg.weaponId === 'shotgun' ? 165 : msg.weaponId === 'rifle' ? 185 : 30;
         const dmg = Math.max(1, Math.min(maxDmg, Number(msg.damage) || 0));
-        const cause = msg.weaponId === 'shotgun' ? 'ESCOPETA' : msg.weaponId === 'smg' ? 'SMG' : 'RIFLE';
+        const cause = msg.weaponId === 'shotgun' ? 'ESCOPETA' : msg.weaponId === 'smg' ? 'SMG' : 'SNIPER';
         applyDamageToPlayer(
           room,
           target,

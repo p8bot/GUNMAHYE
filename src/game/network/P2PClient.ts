@@ -353,6 +353,9 @@ export class P2PClient {
       if (typeof msg.isAiming === 'boolean') p.isAiming = msg.isAiming;
       if (typeof msg.isReloading === 'boolean') p.isReloading = msg.isReloading;
       if (typeof msg.isGrappling === 'boolean') p.isGrappling = msg.isGrappling;
+      if (typeof msg.grappleAx === 'number' && Number.isFinite(msg.grappleAx)) p.grappleAx = msg.grappleAx;
+      if (typeof msg.grappleAy === 'number' && Number.isFinite(msg.grappleAy)) p.grappleAy = msg.grappleAy;
+      if (typeof msg.grappleAz === 'number' && Number.isFinite(msg.grappleAz)) p.grappleAz = msg.grappleAz;
       if (typeof msg.firePulse === 'number' && Number.isFinite(msg.firePulse)) p.firePulse = msg.firePulse;
     } else if (msg.type === 'update_profile') {
       p.name = (msg.playerName || p.name).slice(0, 16);
@@ -366,11 +369,11 @@ export class P2PClient {
       const target = this.players.get(msg.targetId);
       if (!target || !target.alive || target.id === senderId) return;
       if (Date.now() < (target.spawnProtectedUntil ?? 0)) return;
-      const maxDmg = msg.weaponId === 'shotgun' ? 165 : msg.weaponId === 'rifle' ? 48 : 30;
+      const maxDmg = msg.weaponId === 'shotgun' ? 165 : msg.weaponId === 'rifle' ? 185 : 30;
       const dmg = Math.max(1, Math.min(maxDmg, Number(msg.damage) || 0));
       target.hp = Math.max(0, target.hp - dmg);
       const killed = target.hp <= 0;
-      const cause = msg.weaponId === 'shotgun' ? 'ESCOPETA' : msg.weaponId === 'smg' ? 'SMG' : 'RIFLE';
+      const cause = msg.weaponId === 'shotgun' ? 'ESCOPETA' : msg.weaponId === 'smg' ? 'SMG' : 'SNIPER';
       if (killed) {
         target.alive = false;
         target.deaths += 1;

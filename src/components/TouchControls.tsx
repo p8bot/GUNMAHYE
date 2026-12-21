@@ -14,19 +14,25 @@ import {
   RotateCw,
   Pause,
   Anchor,
+  Skull,
+  Radio,
+  Activity,
 } from 'lucide-react';
 import type { PlaygroundTouchInput } from '../game/core/PlaygroundEngine';
 import {
   clampHudPosition,
+  type AdsMode,
   type HudControlConfig,
   type HudControlId,
   type HudLayout,
 } from '../game/core/settingsStore';
 import { PLAYER_WEAPONS, WEAPON_ORDER, type PlayerWeaponId } from '../game/core/weaponSystem';
+import { Minimap, type RadarEnemyDot } from './Minimap';
 
 interface TouchControlsProps {
   visible: boolean;
   layout: HudLayout;
+  adsMode: AdsMode;
   adsActive: boolean;
   reloading: boolean;
   reloadRatio: number;
@@ -34,6 +40,11 @@ interface TouchControlsProps {
   weaponId: PlayerWeaponId;
   ammo: number;
   magSize: number;
+  kills: number;
+  botCount: number;
+  fps: number;
+  roomCode: string | null;
+  roomPlayerCount: number;
   onTouchChange: (partial: Partial<PlaygroundTouchInput>) => void;
   onLook: (dx: number, dy: number) => void;
   onToggleAds: () => void;
@@ -49,6 +60,12 @@ interface TouchControlsProps {
   grappleCooldownLeft: number;
   grappleIsLedge: boolean;
   onGrapple: () => void;
+  mapId: string;
+  playerX: number;
+  playerY: number;
+  playerZ: number;
+  playerYaw: number;
+  radarEnemies: RadarEnemyDot[];
 }
 
 const JOY_MAX_RADIUS = 40;
@@ -56,6 +73,7 @@ const JOY_MAX_RADIUS = 40;
 export const TouchControls: React.FC<TouchControlsProps> = ({
   visible,
   layout,
+  adsMode,
   adsActive,
   reloading,
   reloadRatio,
@@ -63,6 +81,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   weaponId,
   ammo,
   magSize,
+  kills,
+  botCount,
+  fps,
+  roomCode,
+  roomPlayerCount,
   onTouchChange,
   onLook,
   onToggleAds,
@@ -78,6 +101,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   grappleCooldownLeft,
   grappleIsLedge,
   onGrapple,
+  mapId,
+  playerX,
+  playerY,
+  playerZ,
+  playerYaw,
+  radarEnemies,
 }) => {
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
   const joyPointerId = useRef<number | null>(null);
@@ -90,6 +119,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const fireLast = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const slidePointerId = useRef<number | null>(null);
+  const adsPointerId = useRef<number | null>(null);
 
   const [viewport, setViewport] = useState<{ w: number; h: number }>(() =>
     typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 844, h: 390 }
@@ -193,6 +223,60 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         <span>Pausa</span>
       </button>
 
+      {/* Contador movible de Kills / Bots / Sala */}
+      {layout.kills.visible && (
+        <div
+          style={getStyle('kills', layout.kills)}
+          className="pointer-events-none fixed z-20 flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#0c1524]/82 px-2 py-1 text-[10px] text-slate-200"
+        >
+          <span className="flex items-center gap-1 font-mono-tabular font-bold text-amber-300">
+            <Skull className="h-3 w-3" />
+            {kills}
+          </span>
+          <span className="text-white/20">·</span>
+          <span className="font-mono-tabular text-slate-300">{botCount} bots</span>
+          {roomCode && (
+            <>
+              <span className="text-white/20">·</span>
+              <span className="flex items-center gap-1 font-mono-tabular font-bold text-sky-300">
+                <Radio className="h-3 w-3" />
+                {roomCode}
+                {roomPlayerCount > 0 ? ` (${roomPlayerCount})` : ''}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Indicador movible de FPS */}
+      {layout.fps.visible && (
+        <div
+          style={getStyle('fps', layout.fps)}
+          className="pointer-events-none fixed z-20 flex items-center gap-1 whitespace-nowrap rounded-lg border border-white/15 bg-[#0c1524]/82 px-2 py-1 text-[10px] font-bold text-emerald-300"
+        >
+          <Activity className="h-3 w-3 text-emerald-400" />
+          <span className="font-mono-tabular">{fps} FPS</span>
+        </div>
+      )}
+
+      {/* Minimapa radar circular movible */}
+      {layout.minimap.visible && (
+        <div
+          style={getStyle('minimap', layout.minimap)}
+          className="pointer-events-none fixed z-20"
+        >
+          <Minimap
+            mapId={mapId}
+            playerX={playerX}
+            playerY={playerY}
+            playerZ={playerZ}
+            playerYaw={playerYaw}
+            enemies={radarEnemies}
+            size={112}
+          />
+        </div>
+      )}
+
       {/* Selector rápido de armas (100% táctil, sin atajos de teclado) */}
       {layout.weapons.visible && (
         <div
@@ -294,7 +378,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         </button>
       )}
 
-      {/* Botón Apuntar (ADS) */}
+      {/* Botón Apuntar (ADS) - soporta Tocar (toggle) o Mantener (hold) */}
       {layout.ads.visible && (
         <button
           type="button"
@@ -303,7 +387,25 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           onPointerDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            onToggleAds();
+            if (adsMode === 'hold') {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              adsPointerId.current = e.pointerId;
+              onTouchChange({ ads: true });
+            } else {
+              onToggleAds();
+            }
+          }}
+          onPointerUp={(e) => {
+            if (adsPointerId.current === e.pointerId) {
+              adsPointerId.current = null;
+              onTouchChange({ ads: false });
+            }
+          }}
+          onPointerCancel={(e) => {
+            if (adsPointerId.current === e.pointerId) {
+              adsPointerId.current = null;
+              onTouchChange({ ads: false });
+            }
           }}
           className={`pointer-events-auto fixed z-20 flex h-14 w-14 touch-none flex-col items-center justify-center rounded-full border text-[9px] font-bold active:scale-95 ${
             adsActive ? 'border-sky-300 bg-sky-500/45 text-white' : 'border-white/25 bg-[#0c1524]/68 text-slate-100'

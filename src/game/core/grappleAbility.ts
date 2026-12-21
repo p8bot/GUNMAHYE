@@ -23,7 +23,7 @@ export interface GrappleConfig {
 
 export const DEFAULT_GRAPPLE_CONFIG: GrappleConfig = {
   enabled: true,
-  cooldown: 1.0,
+  cooldown: 0.5,
   maxRange: 72,
   pullSpeed: 34,
 };
@@ -115,12 +115,40 @@ export class GrappleAbility {
     return this.active;
   }
 
+  public getAimInfo(): { active: boolean; anchor: THREE.Vector3; elapsed: number; pullRatio: number } {
+    return {
+      active: this.active,
+      anchor: this.anchorPoint,
+      elapsed: this.pullElapsed,
+      pullRatio: THREE.MathUtils.clamp(this.pullElapsed / Math.max(0.1, this.maxPullDuration), 0, 1),
+    };
+  }
+
   public setConfig(partial: Partial<GrappleConfig>) {
     this.config = { ...this.config, ...partial };
     if (!this.config.enabled && this.active) {
       this.cancel();
     }
     this.cooldownTimer = Math.min(this.cooldownTimer, this.config.cooldown);
+  }
+
+  private customColor = new THREE.Color(0x38bdf8);
+  private customAnchorColor = new THREE.Color(0x7dd3fc);
+
+  public setColor(hex: string) {
+    try {
+      this.customColor.set(hex);
+      this.customAnchorColor.copy(this.customColor).lerp(new THREE.Color('#ffffff'), 0.42);
+      this.cableMat.color.copy(this.customColor);
+      this.anchorMat.color.copy(this.customAnchorColor);
+      this.previewMat.color.copy(this.customColor);
+    } catch {
+      // Ignore invalid color string
+    }
+  }
+
+  public getColorHex(): string {
+    return '#' + this.customColor.getHexString();
   }
 
   public getConfig(): GrappleConfig {
@@ -194,7 +222,7 @@ export class GrappleAbility {
       _normalTmp.copy(hit.normal).normalize();
       _qAlign.setFromUnitVectors(_upAxis, _normalTmp);
       this.previewMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), _normalTmp);
-      this.previewMat.color.setHex(this.probeIsLedge ? 0x22d3ee : 0x38bdf8);
+      this.previewMat.color.copy(this.probeIsLedge ? this.customAnchorColor : this.customColor);
     }
   }
 
@@ -291,14 +319,19 @@ export class GrappleAbility {
     this.pullElapsed += dt;
 
     // Actualizar cuerda tensa entre la mano izquierda del ninja y el anclaje
+    // Incluye un pulso de grosor en el lanzamiento para sensación inmediata de disparo + tirón
     _cableDir.subVectors(this.anchorPoint, handWorldPos);
     const cableLen = Math.max(0.1, _cableDir.length());
-    _midPt.copy(handWorldPos).add(this.anchorPoint).multiplyScalar(0.5);
+    const shootExtension = Math.min(1, this.pullElapsed / 0.085);
+    const drawnLen = Math.max(0.15, cableLen * shootExtension);
+    const snapPulse = this.pullElapsed < 0.16 ? 1.55 - (this.pullElapsed / 0.16) * 0.55 : 1.0;
+    _midPt.copy(handWorldPos).addScaledVector(_cableDir.clone().divideScalar(cableLen), drawnLen * 0.5);
     this.cableMesh.position.copy(_midPt);
-    this.cableMesh.scale.set(1, cableLen, 1);
+    this.cableMesh.scale.set(snapPulse, drawnLen, snapPulse);
     _cableDir.divideScalar(cableLen);
     _qAlign.setFromUnitVectors(_upAxis, _cableDir);
     this.cableMesh.quaternion.copy(_qAlign);
+    this.anchorMesh.scale.setScalar(shootExtension < 0.99 ? 0.65 + shootExtension * 0.6 : 1.0);
 
     // Vector de tirón desde el pecho del jugador hacia el punto de anclaje
     const chestY = playerY + 1.05;

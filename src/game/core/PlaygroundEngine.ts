@@ -15,6 +15,8 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEngine } from '../audio/SoundEngine';
+import { AuraTrailPool } from '../effects/auraTrail';
+import { BlazeKillEffectPool } from '../effects/blazeKillEffect';
 import { ParticlePool } from '../effects/ParticlePool';
 import { createProceduralTextures, type ProceduralTexturePack } from '../textures/ProceduralTextures';
 import {
@@ -33,7 +35,10 @@ import { AnimStateMachine } from './animStateMachine';
 import { BotManager, MAX_PRACTICE_BOTS, type BotBehavior } from './botSystem';
 import { applyCharacterAnimState, computeLocalMoveAxes } from './characterAnimController';
 import type { LoadedChibiGltf } from './chibiGltfLoader';
+import { createDlqZealotInstance, loadDlqZealotTemplate, type DlqZealotInstance } from './dlqZealotWeapon';
+import { FirstPersonViewmodel } from './fpViewmodel';
 import { GrappleAbility, type GrappleConfig } from './grappleAbility';
+import { createKrmBlazeInstance, loadKrmBlazeTemplate, type KrmBlazeInstance } from './krmBlazeWeapon';
 import {
   DEFAULT_MOVEMENT_TUNING,
   MovementController,
@@ -60,6 +65,7 @@ export interface PlaygroundHudSnapshot {
   speedMs: number;
   grounded: boolean;
   adsActive: boolean;
+  sniperScoped: boolean;
   slideCooldownRatio: number;
   hitmarker: number;
   hitmarkerKind: HitmarkerKind;
@@ -89,6 +95,11 @@ export interface PlaygroundHudSnapshot {
   damageDirAngle: number;
   damageDirFlash: number;
   customMapName: string | null;
+  playerX: number;
+  playerY: number;
+  playerZ: number;
+  playerYaw: number;
+  radarEnemies: Array<{ x: number; y: number; z: number; kind: 'player' | 'bot' }>;
 }
 
 export interface PvpHitEvent {
@@ -230,6 +241,10 @@ const _camDir = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _spatialVec = new THREE.Vector3();
 const _worldUpAxis = new THREE.Vector3(0, 1, 0);
+const _remoteCableDir = new THREE.Vector3();
+const _remoteMidPt = new THREE.Vector3();
+const _remoteQAlign = new THREE.Quaternion();
+const _remoteHandPos = new THREE.Vector3();
 
 function detectSoftwareGl(): boolean {
   try {
@@ -255,6 +270,8 @@ export class PlaygroundEngine {
   private textures: ProceduralTexturePack;
   private world: WorldRefs;
   private particles: ParticlePool;
+  private auraTrail: AuraTrailPool;
+  private blazeKillFx: BlazeKillEffectPool;
   private impactDecals: ImpactDecalPool;
   private pmrem: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget;
@@ -277,15 +294,36 @@ export class PlaygroundEngine {
   private menuOrbitAngle = 0.42;
   private menuFocusCharacter = false;
   private customGltf: LoadedChibiGltf | null = null;
+  private krmBlaze: KrmBlazeInstance | null = null;
+  private dlqZealot: DlqZealotInstance | null = null;
+  private krmTemplate: THREE.Group | null = null;
+  private dlqTemplate: THREE.Group | null = null;
+  private fpViewmodel: FirstPersonViewmodel;
+  private lastLookDx = 0;
+  private lastLookDy = 0;
   private customGlbMap: LoadedGlbMap | null = null;
   private pendingRemoteSkins = new Map<string, LoadedChibiGltf>();
   private onPvpHit: ((ev: PvpHitEvent) => void) | null = null;
+  private remoteCableGeo = new THREE.CylinderGeometry(0.03, 0.03, 1.0, 6, 1);
+  private remoteAnchorGeo = new THREE.OctahedronGeometry(0.16, 0);
   private remoteRigs = new Map<
     string,
     {
       rig: AnimRig;
       animSM: AnimStateMachine;
       bar: OverheadBar;
+      auraTrail: AuraTrailPool;
+      dlqInst: DlqZealotInstance | null;
+      krmInst: KrmBlazeInstance | null;
+      grappleCable: THREE.Mesh;
+      grappleCableMat: THREE.MeshBasicMaterial;
+      grappleAnchorMesh: THREE.Mesh;
+      grappleAnchorMat: THREE.MeshBasicMaterial;
+      grappleTarget: THREE.Vector3;
+      hasGrappleAnchor: boolean;
+      grappleElapsed: number;
+      prevSliding: boolean;
+      prevGrounded: boolean;
       customSkin: LoadedChibiGltf | null;
       name: string;
       hp: number;
@@ -438,7 +476,9 @@ export class PlaygroundEngine {
     this.scene.environment = this.envRT.texture;
 
     const aspect = (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(this.tuning.baseFov, aspect, 0.25, 680);
+    this.camera = new THREE.PerspectiveCamera(this.tuning.baseFov, aspect, 0.08, 680);
+    this.fpViewmodel = new FirstPersonViewmodel(this.camera);
+    this.scene.add(this.camera);
 
     // Iluminación ligera: hemisférica + sol 1024x1024 suave
     this.hemiLight = new THREE.HemisphereLight('#c4e2ff', '#7d7468', 0.96);
@@ -474,12 +514,15 @@ export class PlaygroundEngine {
     this.particles = new ParticlePool();
     this.scene.add(this.particles.mesh);
 
+    this.auraTrail = new AuraTrailPool(this.scene, '#22d3ee');
+    this.blazeKillFx = new BlazeKillEffectPool(this.scene);
+
     this.impactDecals = new ImpactDecalPool();
     this.scene.add(this.impactDecals.mesh);
 
     this.sound = new SoundEngine();
 
-    // Personaje articulado (ninja personalizable) + habilidad táctica de Gancho independiente
+    // Personaje articulado (Chibi Ninja personalizable) + habilidad táctica de Gancho independiente
     this.rig = createAnimRig(this.textures.contactShadow);
     this.rig.setWeaponStyle(this.weaponId);
     this.grapple = new GrappleAbility(this.scene);
@@ -487,6 +530,48 @@ export class PlaygroundEngine {
     this.aimYaw = startMap.playerSpawn.yaw;
     this.rig.root.position.set(this.movement.x, this.movement.y, this.movement.z);
     this.scene.add(this.rig.root);
+
+    // Cargar en segundo plano la skin Glorious Blaze KRM de la escopeta
+    void loadKrmBlazeTemplate()
+      .then((tpl) => {
+        if (this.destroyed) return;
+        this.krmTemplate = tpl;
+        const inst = createKrmBlazeInstance(tpl);
+        this.krmBlaze = inst;
+        this.rig.attachKrmBlaze(inst);
+        this.fpViewmodel.setKrmTemplate(tpl);
+        this.bots.setKrmTemplate(tpl);
+        for (const entry of this.remoteRigs.values()) {
+          if (!entry.krmInst) {
+            entry.krmInst = createKrmBlazeInstance(tpl);
+            entry.rig.attachKrmBlaze(entry.krmInst);
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn('No se pudo cargar glorious_blaze_krm.glb:', err);
+      });
+
+    // Cargar en segundo plano la skin DL Q33 - Zealot del Sniper
+    void loadDlqZealotTemplate()
+      .then((tpl) => {
+        if (this.destroyed) return;
+        this.dlqTemplate = tpl;
+        const inst = createDlqZealotInstance(tpl, true);
+        this.dlqZealot = inst;
+        this.rig.attachDlqZealot(inst);
+        this.fpViewmodel.setDlqTemplate(tpl);
+        this.bots.setDlqTemplate(tpl);
+        for (const entry of this.remoteRigs.values()) {
+          if (!entry.dlqInst) {
+            entry.dlqInst = createDlqZealotInstance(tpl, false);
+            entry.rig.attachDlqZealot(entry.dlqInst);
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn('No se pudo cargar dl_q33_-_zealot.glb:', err);
+      });
 
     // Bots de práctica (inicia con 2 bots en modo strafe listos para probar armas, coberturas y gancho)
     this.bots = new BotManager(this.scene, this.textures.contactShadow);
@@ -587,6 +672,7 @@ export class PlaygroundEngine {
     this.scene.add(this.world.root);
     this.world.root.updateMatrixWorld(true);
     this.impactDecals.clear();
+    this.auraTrail.clear();
     for (const t of this.tracers) {
       this.scene.remove(t.mesh);
       t.mat.dispose();
@@ -786,6 +872,18 @@ export class PlaygroundEngine {
       this.sound.playDisconnect(pan);
     }
     entry.bar.dispose();
+    entry.auraTrail.dispose();
+    this.scene.remove(entry.grappleCable, entry.grappleAnchorMesh);
+    entry.grappleCableMat.dispose();
+    entry.grappleAnchorMat.dispose();
+    if (entry.dlqInst) {
+      entry.rig.attachDlqZealot(null);
+      entry.dlqInst.dispose();
+    }
+    if (entry.krmInst) {
+      entry.rig.attachKrmBlaze(null);
+      entry.krmInst.dispose();
+    }
     if (entry.customSkin) {
       entry.rig.attachCustomGltf(null);
       entry.customSkin.dispose();
@@ -864,6 +962,20 @@ export class PlaygroundEngine {
     this.rig.setColors(colors);
   }
 
+  public setAuraColor(hex: string) {
+    this.auraTrail.setColor(hex);
+  }
+
+  public setGrappleColor(hex: string) {
+    this.grapple.setColor(hex);
+    this.rig.setGrappleColor(hex);
+  }
+
+  public clearAdsToggle() {
+    this.adsToggle = false;
+    this.touch.ads = false;
+  }
+
   public setCustomGltf(model: LoadedChibiGltf | null) {
     if (this.customGltf && this.customGltf !== model) {
       this.rig.attachCustomGltf(null);
@@ -883,6 +995,7 @@ export class PlaygroundEngine {
   }
 
   public getLocalNetSnapshot() {
+    const gAim = this.grapple.getAimInfo();
     return {
       x: this.movement.x,
       y: this.movement.y,
@@ -899,7 +1012,10 @@ export class PlaygroundEngine {
       isGrounded: this.lastGrounded,
       isAiming: this.adsBlend > 0.35,
       isReloading: this.reloadTimer > 0,
-      isGrappling: this.grapple.isActive,
+      isGrappling: gAim.active,
+      grappleAx: gAim.active ? gAim.anchor.x : undefined,
+      grappleAy: gAim.active ? gAim.anchor.y : undefined,
+      grappleAz: gAim.active ? gAim.anchor.z : undefined,
       firePulse: this.firePulse,
     };
   }
@@ -914,6 +1030,9 @@ export class PlaygroundEngine {
       const nextState: LocomotionIntentState =
         p.animState ?? (p.stance === 'slide' ? 'slide' : Math.hypot(p.vx, p.vz) > 8.4 ? 'sprint' : Math.hypot(p.vx, p.vz) > 0.35 ? 'walk' : 'idle');
 
+      const remoteAuraColor = p.vehicle?.auraColor || p.vehicle?.ninjaBeltColor || '#22d3ee';
+      const remoteGrappleColor = p.vehicle?.grappleColor || '#38bdf8';
+
       let entry = this.remoteRigs.get(p.id);
       if (!entry) {
         const rig = createAnimRig(this.textures.contactShadow, {
@@ -925,11 +1044,33 @@ export class PlaygroundEngine {
           mask: p.vehicle?.ninjaMaskColor || '#2e3338',
           eye: p.vehicle?.ninjaEyeColor || '#2d96d6',
         });
+        rig.setGrappleColor(remoteGrappleColor);
         rig.setWeaponStyle(nextWeapon);
+        let dlqInst: DlqZealotInstance | null = null;
+        let krmInst: KrmBlazeInstance | null = null;
+        if (this.dlqTemplate) {
+          dlqInst = createDlqZealotInstance(this.dlqTemplate, false);
+          rig.attachDlqZealot(dlqInst);
+        }
+        if (this.krmTemplate) {
+          krmInst = createKrmBlazeInstance(this.krmTemplate);
+          rig.attachKrmBlaze(krmInst);
+        }
         rig.root.position.set(p.x, p.y, p.z);
         const bar = createOverheadBar();
         rig.root.add(bar.sprite);
         this.scene.add(rig.root);
+
+        const auraTrail = new AuraTrailPool(this.scene, remoteAuraColor);
+        const grappleCableMat = new THREE.MeshBasicMaterial({ color: remoteGrappleColor });
+        const grappleCable = new THREE.Mesh(this.remoteCableGeo, grappleCableMat);
+        grappleCable.visible = false;
+        grappleCable.frustumCulled = false;
+        const grappleAnchorMat = new THREE.MeshBasicMaterial({ color: remoteGrappleColor });
+        const grappleAnchorMesh = new THREE.Mesh(this.remoteAnchorGeo, grappleAnchorMat);
+        grappleAnchorMesh.visible = false;
+        this.scene.add(grappleCable, grappleAnchorMesh);
+
         const pendingSkin = this.pendingRemoteSkins.get(p.id) ?? null;
         if (pendingSkin) {
           this.pendingRemoteSkins.delete(p.id);
@@ -939,6 +1080,18 @@ export class PlaygroundEngine {
           rig,
           animSM: new AnimStateMachine(),
           bar,
+          auraTrail,
+          dlqInst,
+          krmInst,
+          grappleCable,
+          grappleCableMat,
+          grappleAnchorMesh,
+          grappleAnchorMat,
+          grappleTarget: new THREE.Vector3(),
+          hasGrappleAnchor: false,
+          grappleElapsed: 0,
+          prevSliding: false,
+          prevGrounded: true,
           customSkin: pendingSkin,
           name: p.name || 'Ninja',
           hp: p.hp ?? 100,
@@ -979,6 +1132,10 @@ export class PlaygroundEngine {
           mask: p.vehicle?.ninjaMaskColor,
           eye: p.vehicle?.ninjaEyeColor,
         });
+        entry.auraTrail.setColor(remoteAuraColor);
+        entry.rig.setGrappleColor(remoteGrappleColor);
+        entry.grappleCableMat.color.set(remoteGrappleColor);
+        entry.grappleAnchorMat.color.set(remoteGrappleColor).lerp(new THREE.Color('#ffffff'), 0.35);
         entry.rig.setWeaponStyle(nextWeapon);
         // Detectar pulso de disparo para reproducir recoil + fogonazo + audio espacial en remoto
         const fp = p.firePulse ?? entry.lastFirePulse;
@@ -1010,10 +1167,29 @@ export class PlaygroundEngine {
       entry.isGrounded = p.isGrounded ?? (nextState !== 'jump' && nextState !== 'fall' && nextState !== 'mantle');
       entry.isAiming = Boolean(p.isAiming);
       entry.isReloading = Boolean(p.isReloading);
-      entry.isGrappling = Boolean(p.isGrappling);
+      const nextGrappling = Boolean(p.isGrappling);
+      if (nextGrappling && !entry.isGrappling) {
+        entry.grappleElapsed = 0;
+      }
+      entry.isGrappling = nextGrappling;
+      if (
+        nextGrappling &&
+        typeof p.grappleAx === 'number' &&
+        typeof p.grappleAy === 'number' &&
+        typeof p.grappleAz === 'number'
+      ) {
+        entry.grappleTarget.set(p.grappleAx, p.grappleAy, p.grappleAz);
+        entry.hasGrappleAnchor = true;
+      } else if (!nextGrappling) {
+        entry.hasGrappleAnchor = false;
+      }
       entry.packetAge = 0;
       entry.rig.root.visible = p.alive;
       entry.bar.sprite.visible = p.alive;
+      if (!p.alive) {
+        entry.grappleCable.visible = false;
+        entry.grappleAnchorMesh.visible = false;
+      }
       entry.rig.setOpacity(entry.disconnecting ? 0.38 : entry.spawnProtected ? 0.58 : 1);
       drawOverheadBar(entry.bar, entry.name, entry.hp, entry.maxHp, entry.spawnProtected, entry.disconnecting);
     }
@@ -1094,6 +1270,8 @@ export class PlaygroundEngine {
     const sens = THREE.MathUtils.lerp(1.0, 0.45, this.adsBlend) * this.lookSensitivity;
     this.aimYaw -= dx * 0.0052 * sens;
     this.aimPitch = THREE.MathUtils.clamp(this.aimPitch - dy * 0.004 * sens, -0.52, 0.56);
+    this.lastLookDx = dx;
+    this.lastLookDy = dy;
   }
 
   public triggerJump() {
@@ -1168,6 +1346,7 @@ export class PlaygroundEngine {
     // Asegura matriz actualizada de la boca del arma antes de proyectar el rayo
     this.rig.root.updateMatrixWorld(true);
     this.rig.triggerMuzzleFlash(this.weaponId === 'shotgun' ? 1.65 : this.weaponId === 'smg' ? 0.85 : 1.0);
+    this.fpViewmodel.triggerShot(this.weaponId);
     this.rig.muzzlePoint.getWorldPosition(_muzzlePos);
     this.camera.getWorldDirection(_camDir);
 
@@ -1258,13 +1437,18 @@ export class PlaygroundEngine {
         if (entry.hp - info.dmg <= 0) {
           hitAnyKill = true;
           this.kills += 1;
-          this.particles.spawnExplosion(
-            entry.rig.root.position.x,
-            entry.rig.root.position.y + 1.0,
-            entry.rig.root.position.z,
-            2.2
-          );
-          this.sound.playImpact(1.0);
+          const tx = entry.rig.root.position.x;
+          const ty = entry.rig.root.position.y;
+          const tz = entry.rig.root.position.z;
+          if (this.weaponId === 'shotgun') {
+            this.blazeKillFx.spawn(tx, ty, tz);
+            this.particles.spawnSparks(tx, ty + 1.1, tz, 18, 0xfde047);
+            this.particles.spawnSparks(tx, ty + 0.8, tz, 14, 0xff5a12);
+            this.sound.playBlazeKill(this.computeSpatialPan(tx, ty, tz));
+          } else {
+            this.particles.spawnExplosion(tx, ty + 1.0, tz, 2.2);
+            this.sound.playImpact(1.0);
+          }
         }
       }
       this.onPvpHit?.({
@@ -1287,23 +1471,31 @@ export class PlaygroundEngine {
       if (res.killed) {
         hitAnyKill = true;
         this.kills += 1;
-        this.particles.spawnExplosion(res.x, res.y, res.z, 2.2);
-        this.sound.playImpact(1.0);
+        if (this.weaponId === 'shotgun') {
+          const groundY = res.y - 1.05;
+          this.blazeKillFx.spawn(res.x, groundY, res.z);
+          this.particles.spawnSparks(res.x, groundY + 1.1, res.z, 18, 0xfde047);
+          this.particles.spawnSparks(res.x, groundY + 0.8, res.z, 14, 0xff5a12);
+          this.sound.playBlazeKill(this.computeSpatialPan(res.x, groundY, res.z));
+        } else {
+          this.particles.spawnExplosion(res.x, res.y, res.z, 2.2);
+          this.sound.playImpact(1.0);
+        }
       }
     });
 
     if (hitAnyKill) {
-      this.hitmarker = 0.24;
+      this.hitmarker = 0.28;
       this.hitmarkerKind = 'kill';
-      this.sound.playHitmarker(true);
+      this.sound.playHitmarker('kill');
     } else if (hitAnyHead) {
-      this.hitmarker = 0.2;
+      this.hitmarker = 0.22;
       this.hitmarkerKind = 'head';
-      this.sound.playHitmarker(true);
+      this.sound.playHitmarker('head');
     } else if (hitAnyBody) {
       this.hitmarker = 0.16;
       this.hitmarkerKind = 'body';
-      this.sound.playHitmarker(false);
+      this.sound.playHitmarker('body');
     }
 
     // Audio y retroceso visual contundente por arma (sin cortar locomoción base)
@@ -1315,6 +1507,8 @@ export class PlaygroundEngine {
     this.camShake = Math.max(this.camShake, spec.camShake * adsRecoilScale);
     if (this.weaponId === 'shotgun') {
       this.fovKick = Math.max(this.fovKick, 4.2);
+    } else if (this.weaponId === 'rifle') {
+      this.fovKick = Math.max(this.fovKick, 3.6);
     }
 
     // Auto-recarga limpia cuando se vacía el cargador
@@ -1357,6 +1551,7 @@ export class PlaygroundEngine {
       speedMs: Number(Math.hypot(this.movement.vx, this.movement.vz).toFixed(1)),
       grounded: this.movement.grounded,
       adsActive: this.adsBlend > 0.35,
+      sniperScoped: this.weaponId === 'rifle' && this.adsBlend > 0.72,
       slideCooldownRatio: this.lastSlideCooldownRatio,
       hitmarker: this.hitmarker,
       hitmarkerKind: this.hitmarkerKind,
@@ -1386,7 +1581,25 @@ export class PlaygroundEngine {
       damageDirAngle: this.damageDirAngle,
       damageDirFlash: this.damageDirFlash,
       customMapName: this.customGlbMap?.name ?? null,
+      playerX: this.movement.x,
+      playerY: this.movement.y,
+      playerZ: this.movement.z,
+      playerYaw: this.aimYaw,
+      radarEnemies: this.collectRadarEnemies(),
     });
+  }
+
+  private collectRadarEnemies(): Array<{ x: number; y: number; z: number; kind: 'player' | 'bot' }> {
+    const out: Array<{ x: number; y: number; z: number; kind: 'player' | 'bot' }> = [];
+    for (const b of this.bots.getRadarPositions()) {
+      out.push({ x: b.x, y: b.y, z: b.z, kind: 'bot' });
+    }
+    for (const entry of this.remoteRigs.values()) {
+      if (!entry.alive || entry.disconnecting) continue;
+      const p = entry.rig.root.position;
+      out.push({ x: p.x, y: p.y, z: p.z, kind: 'player' });
+    }
+    return out;
   }
 
   private tick() {
@@ -1443,6 +1656,9 @@ export class PlaygroundEngine {
       const effectiveState: LocomotionIntentState =
         entry.packetAge > 0.65 && spd < 0.35 ? 'idle' : entry.animState;
 
+      if (entry.isGrappling) entry.grappleElapsed += dt;
+      else entry.grappleElapsed = 0;
+
       applyCharacterAnimState(dt, entry.rig, entry.animSM, {
         x: nx,
         y: ny,
@@ -1460,6 +1676,8 @@ export class PlaygroundEngine {
         isSliding: effectiveState === 'slide',
         isMantling: effectiveState === 'mantle',
         isGrappling: entry.isGrappling,
+        grappleTargetWorld: entry.isGrappling && entry.hasGrappleAnchor ? entry.grappleTarget : null,
+        grappleElapsed: entry.grappleElapsed,
         isAiming: entry.isAiming,
         isReloading: entry.isReloading,
         weaponId: entry.weaponId,
@@ -1467,6 +1685,52 @@ export class PlaygroundEngine {
         strideCycle: entry.stride,
         recoilImpulse: entry.recoilImpulse,
       });
+
+      // Cuerda 3D del gancho visible en jugadores remotos con su color personalizado
+      if (entry.alive && entry.isGrappling && entry.hasGrappleAnchor) {
+        entry.rig.root.updateMatrixWorld(true);
+        entry.rig.grapplePoint.getWorldPosition(_remoteHandPos);
+        _remoteCableDir.subVectors(entry.grappleTarget, _remoteHandPos);
+        const cLen = Math.max(0.1, _remoteCableDir.length());
+        const ext = Math.min(1, entry.grappleElapsed / 0.085);
+        const drawnLen = Math.max(0.15, cLen * ext);
+        _remoteCableDir.divideScalar(cLen);
+        _remoteMidPt.copy(_remoteHandPos).addScaledVector(_remoteCableDir, drawnLen * 0.5);
+        entry.grappleCable.position.copy(_remoteMidPt);
+        entry.grappleCable.scale.set(1.15, drawnLen, 1.15);
+        _remoteQAlign.setFromUnitVectors(_worldUpAxis, _remoteCableDir);
+        entry.grappleCable.quaternion.copy(_remoteQAlign);
+        entry.grappleCable.visible = true;
+        entry.grappleAnchorMesh.position.copy(entry.grappleTarget);
+        entry.grappleAnchorMesh.visible = true;
+      } else {
+        entry.grappleCable.visible = false;
+        entry.grappleAnchorMesh.visible = false;
+      }
+
+      // Estela / aura luminosa visible también en jugadores remotos cuando se deslizan o saltan
+      const isRemoteSlide = effectiveState === 'slide';
+      if (entry.alive) {
+        if (isRemoteSlide && !entry.prevSliding) {
+          entry.auraTrail.burst(nx, ny, nz, 'slide');
+        }
+        if (!entry.isGrounded && entry.prevGrounded) {
+          entry.auraTrail.burst(nx, ny, nz, 'jump');
+        }
+      }
+      entry.prevSliding = isRemoteSlide;
+      entry.prevGrounded = entry.isGrounded;
+      entry.auraTrail.update(
+        dt,
+        nx,
+        ny,
+        nz,
+        effVx,
+        effVy,
+        effVz,
+        entry.alive ? (isRemoteSlide ? 'slide' : !entry.isGrounded ? 'jump' : null) : null,
+        this.camera.quaternion
+      );
     }
 
     // Modo Menú Principal / Lobby: órbita cinematográfica suave alrededor del personaje (sin combate)
@@ -1474,7 +1738,9 @@ export class PlaygroundEngine {
       if (!this.menuFocusCharacter) {
         this.menuOrbitAngle += dt * 0.22;
       }
+      this.rig.root.visible = true;
       this.rig.setHeadVisible(true);
+      this.auraTrail.clear();
       applyCharacterAnimState(dt, this.rig, this.animSM, {
         x: this.movement.x,
         y: this.movement.y,
@@ -1647,6 +1913,7 @@ export class PlaygroundEngine {
       this.sound.playSlide();
       this.fovKick = Math.max(this.fovKick, 9.5);
       this.particles.spawnSmoke(moveSnap.x, moveSnap.y + 0.14, moveSnap.z, 0.65, 0xdce5f0);
+      this.auraTrail.burst(moveSnap.x, moveSnap.y, moveSnap.z, 'slide');
     }
     if (moveSnap.justJumped) {
       this.sound.playJump();
@@ -1654,6 +1921,7 @@ export class PlaygroundEngine {
         this.fovKick = Math.max(this.fovKick, 11.5);
       }
       this.particles.spawnSmoke(moveSnap.x, moveSnap.y + 0.12, moveSnap.z, 0.38, 0xe2e8f0);
+      this.auraTrail.burst(moveSnap.x, moveSnap.y, moveSnap.z, 'jump');
     }
     if (moveSnap.justLanded) {
       this.camLandDip = Math.max(this.camLandDip, 0.22 + moveSnap.landingImpact * 0.52);
@@ -1698,6 +1966,7 @@ export class PlaygroundEngine {
 
     // 2. Controlador unificado de animaciones (mismo módulo para jugador, bots y jugadores remotos)
     this.lastGrounded = moveSnap.grounded;
+    const grappleAim = this.grapple.getAimInfo();
     applyCharacterAnimState(dt, this.rig, this.animSM, {
       x: moveSnap.x,
       y: moveSnap.y,
@@ -1715,6 +1984,8 @@ export class PlaygroundEngine {
       isSliding: moveSnap.slideActive,
       isMantling: moveSnap.mantleActive,
       isGrappling: grappleStep.pulling,
+      grappleTargetWorld: grappleAim.active ? grappleAim.anchor : null,
+      grappleElapsed: grappleAim.elapsed,
       isAiming: this.adsBlend > 0.35,
       isReloading: this.reloadTimer > 0,
       weaponId: this.weaponId,
@@ -1771,6 +2042,39 @@ export class PlaygroundEngine {
       }
     }
     this.particles.update(dt);
+    this.blazeKillFx.update(dt);
+    const auraMode: 'slide' | 'jump' | null = moveSnap.slideActive
+      ? 'slide'
+      : !moveSnap.grounded
+        ? 'jump'
+        : null;
+    this.auraTrail.update(
+      dt,
+      moveSnap.x,
+      moveSnap.y,
+      moveSnap.z,
+      moveSnap.vx,
+      moveSnap.vy,
+      moveSnap.vz,
+      auraMode,
+      this.camera.quaternion
+    );
+
+    // Viewmodel en 1ra persona estilo CODM (aparece suavemente al apuntar ADS)
+    this.fpViewmodel.update({
+      dt,
+      weaponId: this.weaponId,
+      adsBlend: this.adsBlend,
+      isSliding: moveSnap.slideActive,
+      isGrounded: moveSnap.grounded,
+      isReloading: this.reloadTimer > 0,
+      horizSpeed: moveSnap.horizSpeed,
+      recoilImpulse: this.recoilImpulse,
+      lookDeltaX: this.lastLookDx,
+      lookDeltaY: this.lastLookDy,
+    });
+    this.lastLookDx = THREE.MathUtils.damp(this.lastLookDx, 0, 18, dt);
+    this.lastLookDy = THREE.MathUtils.damp(this.lastLookDy, 0, 18, dt);
 
     // HUD ligero (~15Hz)
     this.hudTimer -= dt;
@@ -1784,6 +2088,7 @@ export class PlaygroundEngine {
         speedMs: Number(moveSnap.horizSpeed.toFixed(1)),
         grounded: moveSnap.grounded,
         adsActive: this.adsBlend > 0.35,
+        sniperScoped: this.weaponId === 'rifle' && this.adsBlend > 0.72,
         slideCooldownRatio: moveSnap.slideCooldownRatio,
         hitmarker: this.hitmarker,
         hitmarkerKind: this.hitmarkerKind,
@@ -1813,6 +2118,11 @@ export class PlaygroundEngine {
         damageDirAngle: this.damageDirAngle,
         damageDirFlash: this.damageDirFlash,
         customMapName: this.customGlbMap?.name ?? null,
+        playerX: moveSnap.x,
+        playerY: moveSnap.y,
+        playerZ: moveSnap.z,
+        playerYaw: this.aimYaw,
+        radarEnemies: this.collectRadarEnemies(),
       });
     }
 
@@ -1920,10 +2230,14 @@ export class PlaygroundEngine {
     this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, posLambda, dt);
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, posLambda, dt);
 
-    // 5. Salvaguarda final: si aun así queda atrapada en un rincón pegado a la nuca (< 0.96m),
-    //    oculta temporalmente la cabeza para evitar que tape la pantalla.
+    // 5. Vista ADS primera persona estilo CODM: al superar adsBlend > 0.36 oculta el cuerpo 3P
+    //    y deja el viewmodel 1P alineado con la mira (o la óptica telescópica del Sniper al > 0.72).
+    const firstPersonAds = this.adsBlend > 0.36;
+    if (this.selfAlive) {
+      this.rig.root.visible = !firstPersonAds;
+    }
     const finalHeadDist = this.camera.position.distanceTo(_camHeadCenter);
-    this.rig.setHeadVisible(finalHeadDist >= 0.96);
+    this.rig.setHeadVisible(!firstPersonAds && finalHeadDist >= 0.96);
 
     const lookY = move.y + 1.48 + slideDrop * 0.55 - this.camLandDip * 0.4;
     _camTarget.set(
@@ -1935,10 +2249,15 @@ export class PlaygroundEngine {
     this.camera.rotateZ(this.camRoll);
 
     const sprintBoost = move.state === 'sprint' ? 5.5 : 0;
-    const adsFov = Math.max(36, this.tuning.baseFov - 20);
+    const adsFov =
+      this.weaponId === 'rifle'
+        ? 22
+        : this.weaponId === 'smg'
+          ? Math.max(40, this.tuning.baseFov - 18)
+          : Math.max(44, this.tuning.baseFov - 14);
     const targetFov = THREE.MathUtils.lerp(this.tuning.baseFov + sprintBoost + this.fovKick, adsFov, this.adsBlend);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 11, dt);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, this.weaponId === 'rifle' ? 14 : 12, dt);
       this.camera.updateProjectionMatrix();
     }
   }
@@ -2053,6 +2372,18 @@ export class PlaygroundEngine {
     }
     for (const entry of this.remoteRigs.values()) {
       entry.bar.dispose();
+      entry.auraTrail.dispose();
+      this.scene.remove(entry.grappleCable, entry.grappleAnchorMesh);
+      entry.grappleCableMat.dispose();
+      entry.grappleAnchorMat.dispose();
+      if (entry.dlqInst) {
+        entry.rig.attachDlqZealot(null);
+        entry.dlqInst.dispose();
+      }
+      if (entry.krmInst) {
+        entry.rig.attachKrmBlaze(null);
+        entry.krmInst.dispose();
+      }
       if (entry.customSkin) {
         entry.rig.attachCustomGltf(null);
         entry.customSkin.dispose();
@@ -2061,10 +2392,13 @@ export class PlaygroundEngine {
       entry.rig.dispose();
     }
     this.remoteRigs.clear();
+    this.remoteCableGeo.dispose();
+    this.remoteAnchorGeo.dispose();
     for (const s of this.pendingRemoteSkins.values()) s.dispose();
     this.pendingRemoteSkins.clear();
     this.tracerGeo.dispose();
     this.grapple.dispose();
+    this.fpViewmodel.dispose();
     this.impactDecals.dispose();
     this.bots.dispose();
     if (this.customGlbMap) {
@@ -2077,8 +2411,20 @@ export class PlaygroundEngine {
       this.customGltf.dispose();
       this.customGltf = null;
     }
+    if (this.krmBlaze) {
+      this.rig.attachKrmBlaze(null);
+      this.krmBlaze.dispose();
+      this.krmBlaze = null;
+    }
+    if (this.dlqZealot) {
+      this.rig.attachDlqZealot(null);
+      this.dlqZealot.dispose();
+      this.dlqZealot = null;
+    }
     this.rig.dispose();
     this.world.dispose();
+    this.auraTrail.dispose();
+    this.blazeKillFx.dispose();
     this.particles.dispose();
     this.textures.dispose();
     this.sound.dispose();

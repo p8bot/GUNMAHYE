@@ -19,6 +19,8 @@
 
 import * as THREE from 'three';
 import type { LoadedChibiGltf } from './chibiGltfLoader';
+import type { DlqZealotInstance } from './dlqZealotWeapon';
+import type { KrmBlazeInstance } from './krmBlazeWeapon';
 import {
   createChibiEyeIrisTexture,
   createChibiHairTexture,
@@ -69,6 +71,8 @@ export interface AnimPose {
   grounded: boolean;
   hitFlash: number;
   tailFlutter: number;
+  grappleTargetWorld?: THREE.Vector3 | null;
+  grappleElapsed?: number;
 }
 
 export interface AnimRigColors {
@@ -91,6 +95,9 @@ export interface AnimRig {
   setHeadVisible: (visible: boolean) => void;
   setOpacity: (alpha: number) => void;
   attachCustomGltf: (model: LoadedChibiGltf | null) => void;
+  attachKrmBlaze: (model: KrmBlazeInstance | null) => void;
+  attachDlqZealot: (model: DlqZealotInstance | null) => void;
+  setGrappleColor: (hex: string) => void;
   applyPose: (pose: AnimPose, dt: number) => void;
   dispose: () => void;
 }
@@ -99,6 +106,12 @@ export interface AnimRig {
 const _footL = new THREE.Vector3();
 const _footR = new THREE.Vector3();
 const _tmpCol = new THREE.Color();
+const _grappleLocalDir = new THREE.Vector3();
+const _armDownAxis = new THREE.Vector3(0, -1, 0);
+const _chestWorldInv = new THREE.Matrix4();
+const _shWorldPos = new THREE.Vector3();
+const _grappleAimQ = new THREE.Quaternion();
+const _grappleShBaseL = new THREE.Vector3(-0.215, 0.13, 0.015);
 
 // Geometría orgánica de un mechón de cabello espigado y levemente curvado hacia atrás
 function createHairSpikeGeo(radius: number, height: number, bendBack = 0.08): THREE.BufferGeometry {
@@ -265,6 +278,9 @@ export function createAnimRig(
   customGltfSlot.visible = false;
   lowerBodyPivot.add(customGltfSlot);
   let activeCustomGltf: LoadedChibiGltf | null = null;
+  let activeKrmBlaze: KrmBlazeInstance | null = null;
+  let activeDlqZealot: DlqZealotInstance | null = null;
+  let currentWeaponStyle: 'rifle' | 'shotgun' | 'smg' = 'rifle';
 
   const pelvisPivot = new THREE.Group();
   pelvisPivot.position.y = 0.52;
@@ -715,18 +731,42 @@ export function createAnimRig(
       weaponGroup.position.set(0, -0.22, 0.08);
       weaponGroup.rotation.x = Math.PI * 0.5;
 
-      // 1. Carabina (rifle)
+      // 1. Sniper de alto impacto (cañón largo, freno de boca, mira óptica y culata)
       rifleMesh = new THREE.Group();
-      const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.115, 0.42), gunMat);
+      const sStock = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.095, 0.24), maskMat);
+      sStock.position.set(0, -0.01, -0.2);
+      const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.105, 0.36), gunMat);
       rBody.castShadow = true;
+      const rMag = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.11, 0.078), gunDarkMat);
+      rMag.position.set(0, -0.095, 0.03);
       const rBarrel = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.026, 0.03, 0.34, 8).rotateX(Math.PI / 2),
+        new THREE.CylinderGeometry(0.02, 0.024, 0.68, 8).rotateX(Math.PI / 2),
         gunDarkMat
       );
-      rBarrel.position.set(0, 0.02, 0.33);
-      const rSight = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.05, 0.11), beltMat);
-      rSight.position.set(0, 0.085, -0.02);
-      rifleMesh.add(rBody, rBarrel, rSight);
+      rBarrel.position.set(0, 0.024, 0.48);
+      rBarrel.castShadow = true;
+      const rBrake = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.05, 0.09), bladeMat);
+      rBrake.position.set(0, 0.024, 0.83);
+      const scopeMount = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.045, 0.12), gunDarkMat);
+      scopeMount.position.set(0, 0.075, -0.01);
+      const scopeTube = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.028, 0.026, 0.28, 10).rotateX(Math.PI / 2),
+        gunDarkMat
+      );
+      scopeTube.position.set(0, 0.115, 0.01);
+      const scopeBell = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.04, 0.03, 0.075, 10).rotateX(Math.PI / 2),
+        gunMat
+      );
+      scopeBell.position.set(0, 0.115, 0.145);
+      const scopeLens = new THREE.Mesh(
+        new THREE.CircleGeometry(0.032, 10),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+      );
+      scopeLens.position.set(0, 0.115, 0.184);
+      const scopeRing = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.018, 0.032), beltMat);
+      scopeRing.position.set(0, 0.115, -0.05);
+      rifleMesh.add(sStock, rBody, rMag, rBarrel, rBrake, scopeMount, scopeTube, scopeBell, scopeLens, scopeRing);
 
       // 2. Escopeta táctica
       shotgunMesh = new THREE.Group();
@@ -782,9 +822,10 @@ export function createAnimRig(
   const grappleGadget = new THREE.Group();
   grappleGadget.position.set(0, -0.21, 0.05);
   const gBody = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.068, 0.15), gunMat);
+  const grappleNozzleMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
   const gNozzle = new THREE.Mesh(
     new THREE.CylinderGeometry(0.02, 0.026, 0.085, 6).rotateX(Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+    grappleNozzleMat
   );
   gNozzle.position.set(0, 0.008, 0.095);
   grappleGadget.add(gBody, gNozzle);
@@ -808,6 +849,64 @@ export function createAnimRig(
   let gltfStride = 0;
   let currentAlpha = 1;
 
+  const syncAttachmentState = () => {
+    if (activeCustomGltf) {
+      customGltfSlot.visible = true;
+      pelvisPivot.visible = false;
+    } else {
+      customGltfSlot.visible = false;
+      pelvisPivot.visible = true;
+    }
+  };
+
+  const getColorSnapshot = (): AnimRigColors => ({
+    suit: '#' + suitMat.color.getHexString(),
+    belt: '#' + beltMat.color.getHexString(),
+    skin: '#' + skinMat.color.getHexString(),
+    blade: '#' + bladeMat.color.getHexString(),
+    hair: '#' + hairMat.color.getHexString(),
+    mask: '#' + maskMat.color.getHexString(),
+    eye: '#' + eyeIrisMat.color.getHexString(),
+  });
+
+  const syncWeaponVisuals = () => {
+    const shotgunMesh = armR.shotgunMesh;
+    if (shotgunMesh) {
+      for (const child of shotgunMesh.children) {
+        if (activeKrmBlaze && child === activeKrmBlaze.group) {
+          child.visible = true;
+        } else {
+          child.visible = !activeKrmBlaze;
+        }
+      }
+    }
+    const rifleMesh = armR.rifleMesh;
+    if (rifleMesh) {
+      for (const child of rifleMesh.children) {
+        if (activeDlqZealot && child === activeDlqZealot.group) {
+          child.visible = true;
+        } else {
+          child.visible = !activeDlqZealot;
+        }
+      }
+    }
+    if (currentWeaponStyle === 'shotgun') {
+      if (activeKrmBlaze) {
+        muzzlePoint.position.copy(activeKrmBlaze.muzzleLocalPos);
+      } else {
+        muzzlePoint.position.set(0, 0.034, 0.59);
+      }
+    } else if (currentWeaponStyle === 'smg') {
+      muzzlePoint.position.set(0, 0.02, 0.32);
+    } else {
+      if (activeDlqZealot) {
+        muzzlePoint.position.copy(activeDlqZealot.muzzleLocalPos);
+      } else {
+        muzzlePoint.position.set(0, 0.024, 0.88);
+      }
+    }
+  };
+
   return {
     root,
     muzzlePoint,
@@ -818,14 +917,18 @@ export function createAnimRig(
       muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
       const s = (0.85 + Math.random() * 0.45) * scaleMult;
       muzzleFlash.scale.set(s, s, s * 2.1);
+      if (currentWeaponStyle === 'shotgun') {
+        activeKrmBlaze?.triggerBlazeFlash();
+      } else if (currentWeaponStyle === 'rifle') {
+        activeDlqZealot?.triggerShotFlash();
+      }
     },
     setWeaponStyle(style: 'rifle' | 'shotgun' | 'smg') {
+      currentWeaponStyle = style;
       if (armR.rifleMesh) armR.rifleMesh.visible = style === 'rifle';
       if (armR.shotgunMesh) armR.shotgunMesh.visible = style === 'shotgun';
       if (armR.smgMesh) armR.smgMesh.visible = style === 'smg';
-      if (style === 'shotgun') muzzlePoint.position.set(0, 0.034, 0.59);
-      else if (style === 'smg') muzzlePoint.position.set(0, 0.02, 0.32);
-      else muzzlePoint.position.set(0, 0.02, 0.52);
+      syncWeaponVisuals();
     },
     setColors(colors: Partial<AnimRigColors>) {
       if (colors.suit) suitMat.color.set(colors.suit);
@@ -867,21 +970,36 @@ export function createAnimRig(
       }
       if (model) {
         customGltfSlot.add(model.scene);
-        customGltfSlot.visible = true;
-        pelvisPivot.visible = false;
         activeCustomGltf = model;
-        model.setColors({
-          suit: '#' + suitMat.color.getHexString(),
-          belt: '#' + beltMat.color.getHexString(),
-          skin: '#' + skinMat.color.getHexString(),
-          blade: '#' + bladeMat.color.getHexString(),
-          hair: '#' + hairMat.color.getHexString(),
-          mask: '#' + maskMat.color.getHexString(),
-          eye: '#' + eyeIrisMat.color.getHexString(),
-        });
-      } else {
-        customGltfSlot.visible = false;
-        pelvisPivot.visible = true;
+        model.setColors(getColorSnapshot());
+      }
+      syncAttachmentState();
+    },
+    attachKrmBlaze(model: KrmBlazeInstance | null) {
+      if (activeKrmBlaze && activeKrmBlaze !== model && armR.shotgunMesh) {
+        armR.shotgunMesh.remove(activeKrmBlaze.group);
+      }
+      activeKrmBlaze = model;
+      if (model && armR.shotgunMesh && model.group.parent !== armR.shotgunMesh) {
+        armR.shotgunMesh.add(model.group);
+      }
+      syncWeaponVisuals();
+    },
+    attachDlqZealot(model: DlqZealotInstance | null) {
+      if (activeDlqZealot && activeDlqZealot !== model && armR.rifleMesh) {
+        armR.rifleMesh.remove(activeDlqZealot.group);
+      }
+      activeDlqZealot = model;
+      if (model && armR.rifleMesh && model.group.parent !== armR.rifleMesh) {
+        armR.rifleMesh.add(model.group);
+      }
+      syncWeaponVisuals();
+    },
+    setGrappleColor(hex: string) {
+      try {
+        grappleNozzleMat.color.set(hex);
+      } catch {
+        // Ignore invalid hex
       }
     },
     applyPose(p: AnimPose, dt: number) {
@@ -890,6 +1008,26 @@ export function createAnimRig(
       if (flashTimer > 0) {
         flashTimer -= dt;
         if (flashTimer <= 0) muzzleFlash.visible = false;
+      }
+
+      if (currentWeaponStyle === 'shotgun' && activeKrmBlaze) {
+        activeKrmBlaze.update(dt);
+      } else if (currentWeaponStyle === 'rifle' && activeDlqZealot) {
+        activeDlqZealot.update(dt);
+      }
+
+      // 1. Tren inferior gira hacia la dirección real del movimiento (moveYaw)
+      lowerBodyPivot.rotation.y = p.moveYaw;
+
+      // Si hay un modelo .glb/.gltf externo cargado por el usuario, tiene prioridad
+      if (activeCustomGltf) {
+        if (p.grounded && p.speed > 0.35) {
+          gltfStride += dt * (4.5 + p.speed * 0.95);
+        }
+        activeCustomGltf.setHitFlash(p.hitFlash);
+        activeCustomGltf.applyAnimPose(p, dt, gltfStride);
+        shadowQuad.scale.setScalar(p.grounded ? 1.0 : 0.72);
+        return;
       }
 
       // Parpadeo natural en el modelo chibi integrado
@@ -910,20 +1048,6 @@ export function createAnimRig(
       suitMat.emissiveIntensity = p.hitFlash * 0.55;
       hairMat.emissive.setHex(0xffffff);
       hairMat.emissiveIntensity = p.hitFlash * 0.35;
-
-      // 1. Tren inferior gira hacia la dirección real del movimiento (moveYaw)
-      lowerBodyPivot.rotation.y = p.moveYaw;
-
-      // Si hay un modelo .glb/.gltf externo cargado, animamos con retargeting de huesos o locomoción viva
-      if (activeCustomGltf) {
-        if (p.grounded && p.speed > 0.35) {
-          gltfStride += dt * (4.5 + p.speed * 0.95);
-        }
-        activeCustomGltf.setHitFlash(p.hitFlash);
-        activeCustomGltf.applyAnimPose(p, dt, gltfStride);
-        shadowQuad.scale.setScalar(p.grounded ? 1.0 : 0.72);
-        return;
-      }
 
       // 2. Cadera y pivotes de piernas (adaptados a la proporción compacta del Chibi Ninja)
       const chibiPelvisY = 0.52 + (p.pelvisY - 0.76) * 0.72;
@@ -948,10 +1072,37 @@ export function createAnimRig(
       headPivot.rotation.set(p.headX - p.aimPitch * 0.42, 0, p.headZ);
 
       // Hombros, codos y retroceso aditivo del arma
+      armL.shoulder.position.copy(_grappleShBaseL);
+      armL.shoulder.scale.setScalar(1);
       armL.shoulder.quaternion.copy(p.leftShoulderQ);
       armR.shoulder.quaternion.copy(p.rightShoulderQ);
       armL.elbow.rotation.x = p.leftElbowX;
       armR.elbow.rotation.x = p.rightElbowX - p.weaponKickPitch * 0.65;
+
+      // Animación dinámica del brazo de gancho: apunta y se estira hacia el punto de anclaje real + tirón visual
+      if (p.grappleTargetWorld) {
+        root.updateMatrixWorld(true);
+        _chestWorldInv.copy(chestPivot.matrixWorld).invert();
+        _shWorldPos.copy(p.grappleTargetWorld).applyMatrix4(_chestWorldInv);
+        _grappleLocalDir.subVectors(_shWorldPos, _grappleShBaseL);
+        const targetDist = _grappleLocalDir.length();
+        if (targetDist > 0.15) {
+          _grappleLocalDir.divideScalar(targetDist);
+          _grappleAimQ.setFromUnitVectors(_armDownAxis, _grappleLocalDir);
+          armL.shoulder.quaternion.copy(_grappleAimQ);
+          armL.elbow.rotation.x = 0;
+
+          // Estiramiento claro al lanzar (0..0.14s) + tirón firme de recogida mientras vuela
+          const el = p.grappleElapsed ?? 0;
+          const stretch =
+            el < 0.14
+              ? 1.0 + Math.sin((el / 0.14) * Math.PI * 0.5) * 0.52
+              : 1.52 - Math.min(1, (el - 0.14) / 0.45) * 0.34;
+          const tugForward = el > 0.12 ? 0.08 + Math.sin(el * 18) * 0.025 : el * 0.6;
+          armL.shoulder.position.copy(_grappleShBaseL).addScaledVector(_grappleLocalDir, tugForward);
+          armL.shoulder.scale.set(1, stretch, 1);
+        }
+      }
 
       if (armR.weaponGroup) {
         armR.weaponGroup.position.set(0, -0.22 + p.weaponKickZ * 0.07, 0.08 + p.adsBlend * 0.03);
@@ -976,6 +1127,19 @@ export function createAnimRig(
       shadowQuad.scale.setScalar(p.grounded ? 1.0 : 0.72);
     },
     dispose() {
+      // Desacoplar adjuntos GLB externos antes de liberar geometrías procedurales para no corromper cachés compartidos
+      if (activeKrmBlaze && armR.shotgunMesh) {
+        armR.shotgunMesh.remove(activeKrmBlaze.group);
+        activeKrmBlaze = null;
+      }
+      if (activeDlqZealot && armR.rifleMesh) {
+        armR.rifleMesh.remove(activeDlqZealot.group);
+        activeDlqZealot = null;
+      }
+      if (activeCustomGltf) {
+        customGltfSlot.remove(activeCustomGltf.scene);
+        activeCustomGltf = null;
+      }
       hairTex.dispose();
       headbandTex.dispose();
       wrapTex.dispose();

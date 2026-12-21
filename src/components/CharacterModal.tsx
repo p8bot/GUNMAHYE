@@ -16,11 +16,15 @@ import { PLAYER_WEAPONS, WEAPON_ORDER, type PlayerWeaponId } from '../game/core/
 interface CharacterModalProps {
   open: boolean;
   colors: AnimRigColors;
+  auraColor: string;
+  grappleColor: string;
   weaponId: PlayerWeaponId;
   customModelName?: string | null;
   modelError?: string | null;
   loadingModel?: boolean;
   onColorsChange: (next: Partial<AnimRigColors>) => void;
+  onAuraColorChange: (hex: string) => void;
+  onGrappleColorChange: (hex: string) => void;
   onImportModel?: (file: File) => void;
   onResetModel?: () => void;
   onSelectWeapon: (id: PlayerWeaponId) => void;
@@ -28,14 +32,39 @@ interface CharacterModalProps {
   onClose: () => void;
 }
 
+const AURA_SWATCHES: Array<{ name: string; hex: string }> = [
+  { name: 'Cian', hex: '#22d3ee' },
+  { name: 'Fuego', hex: '#ff6a1a' },
+  { name: 'Oro', hex: '#facc15' },
+  { name: 'Esmeralda', hex: '#10b981' },
+  { name: 'Violeta', hex: '#a855f7' },
+  { name: 'Carmesí', hex: '#f43f5e' },
+  { name: 'Blanco', hex: '#f8fafc' },
+];
+
+const GRAPPLE_SWATCHES: Array<{ name: string; hex: string }> = [
+  { name: 'Cielo', hex: '#38bdf8' },
+  { name: 'Cian', hex: '#22d3ee' },
+  { name: 'Fuego', hex: '#ff6a1a' },
+  { name: 'Oro', hex: '#facc15' },
+  { name: 'Verde', hex: '#22c55e' },
+  { name: 'Violeta', hex: '#a855f7' },
+  { name: 'Carmesí', hex: '#f43f5e' },
+  { name: 'Blanco', hex: '#f8fafc' },
+];
+
 export const CharacterModal: React.FC<CharacterModalProps> = ({
   open,
   colors,
+  auraColor,
+  grappleColor,
   weaponId,
   customModelName,
   modelError,
   loadingModel,
   onColorsChange,
+  onAuraColorChange,
+  onGrappleColorChange,
   onImportModel,
   onResetModel,
   onSelectWeapon,
@@ -244,6 +273,18 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                 swatches={NINJA_BLADE_SWATCHES}
                 onChange={(hex) => onColorsChange({ blade: hex })}
               />
+              <SwatchRow
+                label="Aura / Estela (Slide y Salto)"
+                value={auraColor}
+                swatches={AURA_SWATCHES}
+                onChange={onAuraColorChange}
+              />
+              <SwatchRow
+                label="Color de Gancho"
+                value={grappleColor}
+                swatches={GRAPPLE_SWATCHES}
+                onChange={onGrappleColorChange}
+              />
             </div>
           </div>
         ) : (
@@ -265,7 +306,13 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                   }`}
                 >
                   <div className="flex w-full items-center justify-between">
-                    <span className="text-sm font-bold">{w.label}</span>
+                    <span className="text-sm font-bold">
+                      {id === 'shotgun'
+                        ? 'Glorious Blaze KRM'
+                        : id === 'rifle'
+                          ? 'DL Q33 - Zealot'
+                          : w.label}
+                    </span>
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                         active ? 'bg-[#ff6a1a] text-white' : 'bg-white/10 text-slate-300'
