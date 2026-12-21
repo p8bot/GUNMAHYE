@@ -341,6 +341,21 @@ export interface DroneNetState {
   hitFlash: number;
 }
 
+export interface NetworkInterfaceInfo {
+  name: string;
+  address: string;
+  kind: 'zerotier' | 'vpn' | 'lan' | 'other';
+}
+
+export interface ServerNetInfo {
+  host: string;
+  port: number;
+  primaryIp: string;
+  zeroTierIp?: string;
+  lanIps: string[];
+  interfaces: NetworkInterfaceInfo[];
+}
+
 export interface RoomSummary {
   code: string;
   name: string;
@@ -350,6 +365,7 @@ export interface RoomSummary {
   customMapName?: string;
   hostName?: string;
   hostIp?: string;
+  zeroTierIp?: string;
   playerCount: number;
   maxPlayers: number;
   createdAt: number;
@@ -442,7 +458,7 @@ export type ClientMessage =
   | { type: 'ping'; t: number };
 
 export type ServerMessage =
-  | { type: 'welcome'; playerId: string; rooms: RoomSummary[] }
+  | { type: 'welcome'; playerId: string; rooms: RoomSummary[]; serverInfo?: ServerNetInfo }
   | { type: 'room_list'; rooms: RoomSummary[] }
   | { type: 'joined_room'; room: RoomSummary; players: PlayerNetState[]; pickups: PickupNetState[]; drones: DroneNetState[]; projectiles: ProjectileNetState[]; killFeed: KillFeedEntry[] }
   | { type: 'room_error'; message: string }

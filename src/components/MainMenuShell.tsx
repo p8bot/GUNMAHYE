@@ -47,7 +47,7 @@ import {
 } from '../game/core/settingsStore';
 import { PLAYER_WEAPONS, WEAPON_ORDER, type PlayerWeaponId } from '../game/core/weaponSystem';
 import { MAP_CATALOG, MAP_ORDER, type MapId } from '../game/world/mapDefs';
-import { validateIpAndPort } from '../game/network/NetworkClient';
+import { isZeroTierOrVpnIp, validateIpAndPort, type NetworkDiagnostic } from '../game/network/NetworkClient';
 import { GraphicsSettingsPanel } from './GraphicsSettingsPanel';
 
 export type MenuSectionId = 'play' | 'multiplayer' | 'customize' | 'settings';
@@ -60,8 +60,10 @@ interface MainMenuShellProps {
   botCount: number;
   botBehavior: BotBehavior;
   connStatus: 'connecting' | 'connected' | 'disconnected';
+  netDiag: NetworkDiagnostic;
   pingMs: number;
   p2pStatus: 'idle' | 'hosting' | 'connected' | 'connecting' | 'error';
+  mapSyncing?: boolean;
   rooms: RoomSummary[];
   currentRoomCode: string | null;
   isRoomHost: boolean;
@@ -84,6 +86,8 @@ interface MainMenuShellProps {
   // Multiplayer
   onRefreshRooms: () => void;
   onConnectIpPort: (ip: string, port: string, label?: string) => void;
+  onRetryConnect: () => void;
+  onDisconnectLan: () => void;
   onRemoveFavorite: (id: string) => void;
   onCreateRoom: (name: string, mode: GameModeId, maxPlayers: number) => void;
   onJoinRoom: (code: string) => void;
@@ -147,8 +151,10 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
   botCount,
   botBehavior,
   connStatus,
+  netDiag,
   pingMs,
   p2pStatus,
+  mapSyncing,
   rooms,
   currentRoomCode,
   isRoomHost,
@@ -170,6 +176,8 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
   onOrbit,
   onRefreshRooms,
   onConnectIpPort,
+  onRetryConnect,
+  onDisconnectLan,
   onRemoveFavorite,
   onCreateRoom,
   onJoinRoom,
@@ -279,14 +287,37 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
     }
   };
 
-  const netStatusLabel =
-    connStatus === 'connected'
-      ? `LAN ${pingMs > 0 ? `${pingMs}ms` : 'OK'}`
-      : p2pStatus === 'hosting' || p2pStatus === 'connected'
-        ? 'P2P activo'
-        : connStatus === 'connecting' || p2pStatus === 'connecting'
-          ? 'Conectando'
-          : 'Local';
+  const netStatusLabel = mapSyncing
+    ? 'Mapa sincronizando'
+    : connStatus === 'connected'
+      ? `Directo ${pingMs > 0 ? `${pingMs}ms` : 'OK'}`
+      : netDiag.phase === 'timeout'
+        ? 'Timeout'
+        : netDiag.phase === 'refused'
+          ? 'Rechazada'
+          : netDiag.phase === 'mixed_content'
+            ? 'Bloqueo HTTPS'
+            : p2pStatus === 'hosting' || p2pStatus === 'connected'
+              ? 'P2P activo'
+              : connStatus === 'connecting' || p2pStatus === 'connecting'
+                ? 'Conectando...'
+                : 'Local';
+
+  const diagColorCls = mapSyncing
+    ? 'border-cyan-400/35 bg-cyan-500/12 text-cyan-200'
+    : netDiag.phase === 'connected'
+      ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200'
+      : netDiag.phase === 'connecting'
+        ? 'border-sky-400/30 bg-sky-500/10 text-sky-200'
+        : netDiag.phase === 'timeout'
+          ? 'border-amber-400/35 bg-amber-500/12 text-amber-200'
+          : netDiag.phase === 'refused' || netDiag.phase === 'mixed_content' || netDiag.phase === 'error'
+            ? 'border-rose-400/35 bg-rose-500/12 text-rose-200'
+            : 'border-white/10 bg-white/[0.03] text-slate-300';
+
+  const hostInfo = netDiag.serverInfo;
+  const hostBestAddress = hostInfo ? `${hostInfo.zeroTierIp || hostInfo.primaryIp}:${hostInfo.port}` : null;
+  const hostHasZeroTier = Boolean(hostInfo?.zeroTierIp);
 
   const weaponSpec = PLAYER_WEAPONS[weaponId];
 
@@ -609,7 +640,7 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
                       setIpDraft(e.target.value);
                       if (ipError) setIpError(null);
                     }}
-                    placeholder="10.147.20.14 / 192.168.1.25"
+                    placeholder="10.147.20.14 / 192.168.192.x"
                     className="font-mono-tabular rounded-xl border border-white/15 bg-[#070d18] px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-sky-400"
                   />
                   <input
@@ -627,6 +658,69 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
                     Conectar
                   </button>
                 </div>
+
+                {/* Diagnóstico real de conexión directa IP:Puerto */}
+                <div className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-[10px] ${diagColorCls}`}>
+                  <div className="min-w-0 truncate font-medium">
+                    {mapSyncing ? 'Mapa sincronizando...' : netDiag.message}
+                    {ipDraft && isZeroTierOrVpnIp(ipDraft) && (
+                      <span className="ml-1.5 font-mono-tabular text-cyan-300">[VPN/ZT]</span>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {(netDiag.phase === 'timeout' || netDiag.phase === 'refused' || netDiag.phase === 'error' || netDiag.phase === 'disconnected') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUiSound('tap');
+                          onRetryConnect();
+                        }}
+                        className="rounded-md bg-white/12 px-2 py-0.5 font-bold text-white hover:bg-white/20 active:scale-95"
+                      >
+                        Reintentar
+                      </button>
+                    )}
+                    {netDiag.phase === 'connected' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUiSound('tap');
+                          onDisconnectLan();
+                        }}
+                        className="rounded-md bg-white/10 px-2 py-0.5 font-semibold text-slate-200 hover:bg-white/20 active:scale-95"
+                      >
+                        Cortar
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Info detectada del host (ZeroTier / VPN / LAN + puerto activo) */}
+                {hostInfo && hostBestAddress && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-cyan-400/25 bg-cyan-500/[0.07] px-2.5 py-1.5 text-[10px]">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-cyan-200">
+                        {hostHasZeroTier ? 'IP ZeroTier / VPN detectada' : 'IP Host LAN (bind 0.0.0.0)'}
+                      </div>
+                      <div className="font-mono-tabular truncate text-white">
+                        {hostBestAddress}
+                        {hostInfo.interfaces.length > 1 && (
+                          <span className="ml-1.5 text-slate-400">
+                            (+{hostInfo.interfaces.length - 1} red)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyAddress(hostBestAddress)}
+                      className="flex shrink-0 items-center gap-1 rounded-lg bg-cyan-400/20 px-2 py-1 font-bold text-cyan-100 hover:bg-cyan-400/30 active:scale-95"
+                    >
+                      {copiedAddr ? <Check className="h-3 w-3 text-emerald-300" /> : <Copy className="h-3 w-3" />}
+                      {copiedAddr ? 'OK' : 'Copiar'}
+                    </button>
+                  </div>
+                )}
 
                 {/* Favoritos recientes */}
                 {favoriteServers.length > 0 && (
@@ -706,10 +800,12 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
                                 <Users className="h-2.5 w-2.5" />
                                 {room.playerCount}/{room.maxPlayers}
                               </span>
-                              {room.hostIp && (
+                              {(room.zeroTierIp || room.hostIp) && (
                                 <>
                                   <span>·</span>
-                                  <span className="font-mono-tabular text-slate-500">{room.hostIp}</span>
+                                  <span className={`font-mono-tabular ${room.zeroTierIp ? 'text-cyan-300' : 'text-slate-500'}`}>
+                                    {room.zeroTierIp ? `${room.zeroTierIp} [ZT]` : room.hostIp}
+                                  </span>
                                 </>
                               )}
                               {pingMs > 0 && (
@@ -1348,10 +1444,15 @@ export const MainMenuShell: React.FC<MainMenuShellProps> = ({
                   <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3 text-[11px] text-slate-300">
                     <div className="font-semibold text-white">Estado LAN / ZeroTier</div>
                     <div className="mt-1 font-mono-tabular text-sky-300">
-                      {connStatus === 'connected' ? `Conectado · ${pingMs} ms` : 'Sin servidor LAN dedicado'}
+                      {netDiag.message}
                     </div>
+                    {hostBestAddress && (
+                      <div className="mt-1 font-mono-tabular text-[10px] text-cyan-200">
+                        Host: {hostBestAddress} {hostHasZeroTier ? '(ZeroTier/VPN)' : '(LAN 0.0.0.0)'}
+                      </div>
+                    )}
                     <div className="mt-1 text-[10px] text-slate-400">
-                      Usa el apartado Multi para ingresar tu IP y puerto de ZeroTier o navegar salas locales.
+                      Usa el apartado Multi para ingresar la IP y puerto de ZeroTier o navegar salas locales.
                     </div>
                   </div>
                 </div>

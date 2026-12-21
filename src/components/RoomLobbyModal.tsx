@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, RefreshCw, Users, X, LogIn, Copy, Check, ChevronDown, ChevronUp, Map as MapIcon } from 'lucide-react';
 import type { GameModeId, RoomSummary } from '../shared/protocol';
+import type { NetworkDiagnostic } from '../game/network/NetworkClient';
 import { MAP_CATALOG, MAP_ORDER, type MapId } from '../game/world/mapDefs';
 
 interface RoomLobbyModalProps {
@@ -9,8 +10,10 @@ interface RoomLobbyModalProps {
   errorMessage: string | null;
   serverUrl: string;
   connStatus: 'connecting' | 'connected' | 'disconnected';
+  netDiag?: NetworkDiagnostic;
   p2pStatus: 'idle' | 'hosting' | 'connected' | 'connecting' | 'error';
   onServerUrlSave: (url: string) => void;
+  onRetryConnect?: () => void;
   onRefresh: () => void;
   onCreate: (name: string, mode: GameModeId, maxPlayers: number) => void;
   onJoin: (code: string) => void;
@@ -31,8 +34,10 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
   errorMessage,
   serverUrl,
   connStatus,
+  netDiag,
   p2pStatus,
   onServerUrlSave,
+  onRetryConnect,
   onRefresh,
   onCreate,
   onJoin,
@@ -70,12 +75,20 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
     }
   };
 
+  const hostAddr = netDiag?.serverInfo
+    ? `${netDiag.serverInfo.zeroTierIp || netDiag.serverInfo.primaryIp}:${netDiag.serverInfo.port}`
+    : null;
+
   const modeBadge =
     connStatus === 'connected'
-      ? { text: 'Servidor LAN conectado', cls: 'text-emerald-400' }
-      : p2pStatus === 'hosting' || p2pStatus === 'connected'
-        ? { text: 'Sala Online P2P activa', cls: 'text-sky-300' }
-        : { text: 'P2P listo · Sin necesidad de IP', cls: 'text-sky-300' };
+      ? { text: `Directo ZeroTier/LAN conectado${hostAddr ? ` · ${hostAddr}` : ''}`, cls: 'text-emerald-400' }
+      : netDiag?.phase === 'timeout'
+        ? { text: netDiag.message, cls: 'text-amber-300' }
+        : netDiag?.phase === 'refused' || netDiag?.phase === 'mixed_content'
+          ? { text: netDiag.message, cls: 'text-rose-300' }
+          : p2pStatus === 'hosting' || p2pStatus === 'connected'
+            ? { text: 'Sala Online P2P activa', cls: 'text-sky-300' }
+            : { text: netDiag?.message || 'Directo IP:Puerto listo (ZeroTier / LAN)', cls: 'text-sky-300' };
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060b14]/75 p-4">
@@ -323,6 +336,15 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
                 >
                   Conectar
                 </button>
+                {onRetryConnect && (netDiag?.phase === 'timeout' || netDiag?.phase === 'refused' || netDiag?.phase === 'error') && (
+                  <button
+                    type="button"
+                    onClick={onRetryConnect}
+                    className="whitespace-nowrap rounded-md border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                  >
+                    Reintentar
+                  </button>
+                )}
               </form>
             )}
           </div>

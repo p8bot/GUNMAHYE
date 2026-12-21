@@ -9,11 +9,13 @@ import type {
   DroneNetState,
   GameModeId,
   KillFeedEntry,
+  NetworkInterfaceInfo,
   PickupNetState,
   PlayerNetState,
   ProjectileNetState,
   RoomSummary,
   ServerMessage,
+  ServerNetInfo,
   VehicleConfig,
   WeaponId,
 } from './src/shared/protocol.ts';
@@ -22,6 +24,7 @@ import { CHASSIS_CATALOG, DEFAULT_VEHICLE_CONFIG, WEAPON_CATALOG } from './src/s
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT) || 3000;
 const TICK_RATE = 20;
 const DT = 1 / TICK_RATE;
@@ -75,25 +78,81 @@ interface ServerRoom {
 
 const VALID_MAPS = new Set(['patio', 'rooftops', 'warehouse', 'skyline', 'dojo', 'citadel']);
 
-function detectLanIps(): string[] {
-  const ips: string[] = [];
+function classifyInterface(name: string, address: string): NetworkInterfaceInfo['kind'] {
+  const n = name.toLowerCase();
+  if (
+    n.startsWith('zt') ||
+    n.includes('zerotier') ||
+    /^192\.168\.19[1-6]\./.test(address) ||
+    /^10\.147\./.test(address) ||
+    /^10\.242\./.test(address)
+  ) {
+    return 'zerotier';
+  }
+  if (
+    n.startsWith('tun') ||
+    n.startsWith('tap') ||
+    n.startsWith('wg') ||
+    n.includes('tailscale') ||
+    n.includes('vpn') ||
+    n.includes('ham') ||
+    n.includes('radmin') ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address)
+  ) {
+    return 'vpn';
+  }
+  if (
+    address.startsWith('192.168.') ||
+    address.startsWith('10.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(address)
+  ) {
+    return 'lan';
+  }
+  return 'other';
+}
+
+function detectNetworkInterfaces(): NetworkInterfaceInfo[] {
+  const out: NetworkInterfaceInfo[] = [];
   const nets = os.networkInterfaces();
-  for (const list of Object.values(nets)) {
+  for (const [name, list] of Object.entries(nets)) {
     if (!list) continue;
     for (const info of list) {
       if (info.family === 'IPv4' && !info.internal) {
-        ips.push(info.address);
+        out.push({
+          name,
+          address: info.address,
+          kind: classifyInterface(name, info.address),
+        });
       }
     }
   }
-  return ips;
+  const rank: Record<NetworkInterfaceInfo['kind'], number> = {
+    zerotier: 0,
+    vpn: 1,
+    lan: 2,
+    other: 3,
+  };
+  out.sort((a, b) => rank[a.kind] - rank[b.kind]);
+  return out;
 }
 
-const PRIMARY_LAN_IP = (() => {
-  const ips = detectLanIps();
-  // Prefer ZeroTier / private LAN ranges
-  return ips.find((ip) => ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('172.')) || ips[0] || '127.0.0.1';
-})();
+function getServerNetInfo(): ServerNetInfo {
+  const interfaces = detectNetworkInterfaces();
+  const zt = interfaces.find((i) => i.kind === 'zerotier');
+  const vpn = interfaces.find((i) => i.kind === 'vpn');
+  const lan = interfaces.find((i) => i.kind === 'lan');
+  const primaryIp = zt?.address || vpn?.address || lan?.address || interfaces[0]?.address || '127.0.0.1';
+  return {
+    host: HOST,
+    port: PORT,
+    primaryIp,
+    zeroTierIp: zt?.address || vpn?.address,
+    lanIps: interfaces.map((i) => i.address),
+    interfaces,
+  };
+}
+
+const PRIMARY_LAN_IP = getServerNetInfo().primaryIp;
 
 const SPAWN_POINTS = [
   { x: 0, z: 36, yaw: Math.PI },
@@ -325,6 +384,7 @@ function serializePlayer(p: ServerPlayer): PlayerNetState {
 }
 
 function serializeRoom(room: ServerRoom): RoomSummary {
+  const netInfo = getServerNetInfo();
   return {
     code: room.code,
     name: room.name,
@@ -333,7 +393,8 @@ function serializeRoom(room: ServerRoom): RoomSummary {
     customMapId: room.customMapId,
     customMapName: room.customMapName,
     hostName: room.hostName,
-    hostIp: room.hostIp,
+    hostIp: `${netInfo.primaryIp}:${PORT}`,
+    zeroTierIp: netInfo.zeroTierIp ? `${netInfo.zeroTierIp}:${PORT}` : undefined,
     playerCount: room.players.size,
     maxPlayers: room.maxPlayers,
     createdAt: room.createdAt,
@@ -812,24 +873,68 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size, clients: allSockets.size, lanIps: detectLanIps(), port: PORT });
+  // Allow direct LAN / ZeroTier / Android WebView probes to unauthenticated discovery endpoints
+  const allowDiscoveryCors = (_req: express.Request, res: express.Response, next: express.NextFunction) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (_req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  };
+
+  app.options('/api/health', allowDiscoveryCors);
+  app.get('/api/health', allowDiscoveryCors, (_req, res) => {
+    const netInfo = getServerNetInfo();
+    res.json({ ok: true, rooms: rooms.size, clients: allSockets.size, ...netInfo });
   });
 
-  app.get('/api/rooms', (_req, res) => {
-    res.json({ rooms: listRooms(), lanIps: detectLanIps(), port: PORT });
+  app.options('/api/rooms', allowDiscoveryCors);
+  app.get('/api/rooms', allowDiscoveryCors, (_req, res) => {
+    const netInfo = getServerNetInfo();
+    res.json({ rooms: listRooms(), ...netInfo });
   });
 
   const server = http.createServer(app);
 
-  // WebSocket server on same port at /ws
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  // WebSocket server bound with the HTTP server on 0.0.0.0:<PORT> at /ws
+  // No origin restrictions so ZeroTier/VPN IPs and Capacitor WebViews connect directly.
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 256 * 1024,
+    perMessageDeflate: false,
+  });
+
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+  const wsHeartbeat = setInterval(() => {
+    for (const ws of allSockets.values()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (aliveSockets.get(ws) === false) {
+        ws.terminate();
+        continue;
+      }
+      aliveSockets.set(ws, false);
+      try {
+        ws.ping();
+      } catch {
+        // ignore closed sockets
+      }
+    }
+  }, 15000);
+  wss.on('close', () => clearInterval(wsHeartbeat));
 
   wss.on('connection', (ws: WebSocket) => {
     const playerId = nextId('pl');
     allSockets.set(playerId, ws);
+    aliveSockets.set(ws, true);
+    ws.on('pong', () => {
+      aliveSockets.set(ws, true);
+    });
 
-    sendJson(ws, { type: 'welcome', playerId, rooms: listRooms() });
+    sendJson(ws, { type: 'welcome', playerId, rooms: listRooms(), serverInfo: getServerNetInfo() });
 
     ws.on('message', (data) => {
       let msg: ClientMessage;
@@ -1090,7 +1195,7 @@ async function startServer() {
       }
 
       if (msg.type === 'asset_chunk') {
-        if (typeof msg.data !== 'string' || msg.data.length > 96_000) return;
+        if (typeof msg.data !== 'string' || msg.data.length > 120_000) return;
         const payload: ServerMessage = {
           type: 'asset_chunk',
           assetKind: msg.assetKind === 'map' ? 'map' : 'skin',
@@ -1191,8 +1296,17 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Torque Bay server listening on http://localhost:${PORT}`);
+  server.listen(PORT, HOST, () => {
+    const info = getServerNetInfo();
+    console.log(`Torque Bay server listening on http://${HOST}:${PORT}`);
+    if (info.interfaces.length > 0) {
+      for (const iface of info.interfaces) {
+        const tag = iface.kind === 'zerotier' ? 'ZeroTier' : iface.kind === 'vpn' ? 'VPN' : iface.kind.toUpperCase();
+        console.log(`  [${tag}] ${iface.name}: ws://${iface.address}:${PORT}/ws`);
+      }
+    } else {
+      console.log(`  [LOCAL] ws://${PRIMARY_LAN_IP}:${PORT}/ws`);
+    }
   });
 }
 

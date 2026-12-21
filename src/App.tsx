@@ -40,7 +40,7 @@ import {
 import { triggerHaptic } from './game/audio/SoundEngine';
 import { PLAYER_WEAPONS, type PlayerWeaponId } from './game/core/weaponSystem';
 import { MAP_CATALOG, type MapId } from './game/world/mapDefs';
-import { getSavedServerUrl, NetworkClient } from './game/network/NetworkClient';
+import { getSavedServerUrl, NetworkClient, type NetworkDiagnostic } from './game/network/NetworkClient';
 import { P2PClient } from './game/network/P2PClient';
 import { HudLayoutEditor } from './components/HudLayoutEditor';
 import { MainMenuShell, type MenuSectionId } from './components/MainMenuShell';
@@ -128,6 +128,15 @@ export default function App() {
   const [serverUrl, setServerUrl] = useState<string>(() => getSavedServerUrl());
   const [favoriteServers, setFavoriteServers] = useState<FavoriteServer[]>(() => loadFavoriteServers());
   const [connStatus, setConnStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  const [netDiag, setNetDiag] = useState<NetworkDiagnostic>({
+    phase: 'idle',
+    message: 'Modo local (sin servidor LAN)',
+    targetUrl: '',
+    attempt: 0,
+    maxAttempts: 5,
+    pingMs: 0,
+    serverInfo: null,
+  });
   const [pingMs, setPingMs] = useState(0);
   const [p2pStatus, setP2pStatus] = useState<'idle' | 'hosting' | 'connected' | 'connecting' | 'error'>('idle');
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
@@ -136,12 +145,15 @@ export default function App() {
   const [roomLockedMapId, setRoomLockedMapId] = useState<MapId | null>(null);
   const [roomLockedCustomMapName, setRoomLockedCustomMapName] = useState<string | null>(null);
   const [mapSyncing, setMapSyncing] = useState(false);
+  const [mapSyncTimedOut, setMapSyncTimedOut] = useState(false);
+  const [mapSyncPercent, setMapSyncPercent] = useState(0);
   const [lanError, setLanError] = useState<string | null>(null);
   const [roomPlayerCount, setRoomPlayerCount] = useState(0);
 
   const createdAsHostRef = useRef(false);
   const loadedCustomMapIdRef = useRef<string | null>(null);
   const pendingCustomMapIdRef = useRef<string | null>(null);
+  const mapSyncLastProgressRef = useRef<number>(0);
 
   // Toast de descarga de skins / mapas LAN/P2P + killfeed discreto
   const assetMgrRef = useRef<AssetTransferManager | null>(null);
@@ -289,6 +301,11 @@ export default function App() {
       sendActiveNet,
       (ev) => {
         setAssetToast(ev);
+        if (ev.assetKind === 'map' && pendingCustomMapIdRef.current === ev.assetId) {
+          mapSyncLastProgressRef.current = Date.now();
+          setMapSyncPercent(ev.percent);
+          setMapSyncTimedOut(false);
+        }
         if (toastHideTimerRef.current) {
           window.clearTimeout(toastHideTimerRef.current);
           toastHideTimerRef.current = 0;
@@ -391,6 +408,9 @@ export default function App() {
         if (msg.room.customMapId && loadedCustomMapIdRef.current !== msg.room.customMapId) {
           // Bloquear spawn hasta recibir y validar el mapa .glb del host
           pendingCustomMapIdRef.current = msg.room.customMapId;
+          mapSyncLastProgressRef.current = Date.now();
+          setMapSyncPercent(0);
+          setMapSyncTimedOut(false);
           setMapSyncing(true);
           setMode('menu');
           engineRef.current?.setMode('menu');
@@ -500,7 +520,10 @@ export default function App() {
         setConnStatus(status);
         setPingMs(ping);
       },
-      serverUrl
+      serverUrl,
+      (diag) => {
+        setNetDiag(diag);
+      }
     );
     netRef.current = net;
 
@@ -531,6 +554,17 @@ export default function App() {
     engineRef.current?.setMenuFocusCharacter(previewing);
     engineRef.current?.setAuraPreview(previewing);
   }, [mode, menuSection]);
+
+  // Evitar que el cliente quede colgado para siempre si el host se cae durante mapSyncing
+  useEffect(() => {
+    if (!mapSyncing) return;
+    const timer = window.setInterval(() => {
+      if (Date.now() - mapSyncLastProgressRef.current > 14000) {
+        setMapSyncTimedOut(true);
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [mapSyncing]);
 
   // Enviar estado local a ~18Hz cuando hay sala activa y estamos jugando (nunca durante mapSyncing)
   useEffect(() => {
@@ -824,6 +858,16 @@ export default function App() {
     });
   }, []);
 
+  const handleRetryConnect = useCallback(() => {
+    setLanError(null);
+    netRef.current?.retryNow();
+  }, []);
+
+  const handleDisconnectLan = useCallback(() => {
+    setLanError(null);
+    netRef.current?.disconnect();
+  }, []);
+
   const handleRemoveFavorite = useCallback((id: string) => {
     setFavoriteServers((prev) => {
       const next = prev.filter((item) => item.id !== id);
@@ -845,6 +889,8 @@ export default function App() {
     setRoomLockedMapId(null);
     setRoomLockedCustomMapName(null);
     setMapSyncing(false);
+    setMapSyncTimedOut(false);
+    setMapSyncPercent(0);
     setCurrentRoomCode(null);
     remotePlayersRef.current = [];
     setRoomPlayerCount(0);
@@ -956,8 +1002,10 @@ export default function App() {
           botCount={hud.botCount}
           botBehavior={hud.botBehavior}
           connStatus={connStatus}
+          netDiag={netDiag}
           pingMs={pingMs}
           p2pStatus={p2pStatus}
+          mapSyncing={mapSyncing}
           rooms={rooms}
           currentRoomCode={currentRoomCode}
           isRoomHost={isRoomHost}
@@ -982,6 +1030,8 @@ export default function App() {
           onOrbit={(dx) => engineRef.current?.orbitMenu(dx)}
           onRefreshRooms={handleRefreshRooms}
           onConnectIpPort={handleConnectIpPort}
+          onRetryConnect={handleRetryConnect}
+          onDisconnectLan={handleDisconnectLan}
           onRemoveFavorite={handleRemoveFavorite}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
@@ -1024,20 +1074,51 @@ export default function App() {
       {mapSyncing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#060b14]/88 p-4">
           <div className="w-full max-w-xs rounded-2xl border border-cyan-400/30 bg-[#0b1322] p-5 text-center shadow-2xl">
-            <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-cyan-400/30 border-t-cyan-300" />
-            <h3 className="font-display text-sm font-bold text-white">Sincronizando mapa del host</h3>
+            {!mapSyncTimedOut && (
+              <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-cyan-400/30 border-t-cyan-300" />
+            )}
+            <h3 className="font-display text-sm font-bold text-white">
+              {mapSyncTimedOut ? 'Timeout al sincronizar mapa' : 'Sincronizando mapa del host'}
+            </h3>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
-              {roomLockedCustomMapName
-                ? `Descargando "${roomLockedCustomMapName}" antes de entrar a la arena...`
-                : 'Verificando geometría y colisiones compartidas...'}
+              {mapSyncTimedOut
+                ? 'No se recibieron datos del mapa en 14s. Revisa la conexión ZeroTier o reintenta la descarga.'
+                : roomLockedCustomMapName
+                  ? `Descargando "${roomLockedCustomMapName}" (${mapSyncPercent}%)...`
+                  : 'Verificando geometría y colisiones compartidas...'}
             </p>
-            <button
-              type="button"
-              onClick={handleLeaveRoom}
-              className="mt-4 w-full rounded-xl border border-white/15 bg-white/5 py-2 text-xs font-bold text-slate-200 active:scale-95"
-            >
-              Salir de la sala
-            </button>
+            {!mapSyncTimedOut && mapSyncPercent > 0 && (
+              <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full bg-cyan-400 transition-all duration-150"
+                  style={{ width: `${mapSyncPercent}%` }}
+                />
+              </div>
+            )}
+            <div className="mt-4 flex flex-col gap-2">
+              {mapSyncTimedOut && pendingCustomMapIdRef.current && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = pendingCustomMapIdRef.current;
+                    if (!id) return;
+                    mapSyncLastProgressRef.current = Date.now();
+                    setMapSyncTimedOut(false);
+                    assetMgrRef.current?.requestAssetNow('map', id);
+                  }}
+                  className="w-full rounded-xl bg-sky-500 py-2 text-xs font-bold text-slate-950 active:scale-95"
+                >
+                  Reintentar descarga
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleLeaveRoom}
+                className="w-full rounded-xl border border-white/15 bg-white/5 py-2 text-xs font-bold text-slate-200 active:scale-95"
+              >
+                Salir de la sala
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1313,8 +1394,10 @@ export default function App() {
           errorMessage={lanError}
           serverUrl={serverUrl}
           connStatus={connStatus}
+          netDiag={netDiag}
           p2pStatus={p2pStatus}
           onServerUrlSave={handleServerUrlSave}
+          onRetryConnect={handleRetryConnect}
           onRefresh={handleRefreshRooms}
           onCreate={handleCreateRoom}
           onJoin={handleJoinRoom}

@@ -154,6 +154,31 @@ export class AssetTransferManager {
     }
   }
 
+  public requestAssetNow(kind: 'skin' | 'map', assetId: string) {
+    const t = this.incoming.get(assetId);
+    if (t) {
+      const missing: number[] = [];
+      for (let i = 0; i < t.totalChunks; i++) {
+        if (!t.chunks.has(i)) missing.push(i);
+        if (missing.length >= 24) break;
+      }
+      t.lastChunkAt = Date.now();
+      this.sendFn({
+        type: 'asset_request',
+        assetKind: kind,
+        assetId,
+        ownerId: t.ownerId,
+        missingChunks: missing.length > 0 ? missing : undefined,
+      });
+      return;
+    }
+    this.sendFn({
+      type: 'asset_request',
+      assetKind: kind,
+      assetId,
+    });
+  }
+
   public async handleServerMessage(msg: ServerMessage) {
     if (msg.type === 'asset_announce') {
       // Ya lo tenemos en memoria o IndexedDB?
