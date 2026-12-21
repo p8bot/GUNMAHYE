@@ -13,18 +13,6 @@ interface TuningPanelProps {
   onResetPos: () => void;
 }
 
-const STATE_LABEL: Record<PlaygroundHudSnapshot['state'], string> = {
-  idle: 'IDLE',
-  walk: 'WALK',
-  sprint: 'SPRINT',
-  slide: 'SLIDE',
-  jump_anticipation: 'JUMP_ANT',
-  jump: 'JUMP',
-  fall: 'FALL',
-  land: 'LAND',
-  mantle: 'MANTLE',
-};
-
 export const TuningPanel: React.FC<TuningPanelProps> = ({
   hud,
   tuning,
@@ -38,29 +26,15 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
 
   return (
     <div className="pointer-events-auto fixed right-3 top-3 z-30 flex flex-col items-end gap-2">
-      {/* Compact live status + toggle */}
-      <div className="flex items-center gap-2">
-        <div className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/82 px-2 py-1.5 text-[10px] text-slate-200 sm:gap-2 sm:px-2.5 sm:text-[11px]">
-          <span
-            className={`font-mono-tabular font-bold ${
-              hud.state === 'slide' ? 'text-amber-300' : hud.state === 'sprint' ? 'text-sky-300' : 'text-white'
-            }`}
-          >
-            {STATE_LABEL[hud.state]}
-          </span>
-          <span className="hidden text-white/20 md:inline">·</span>
-          <span className="hidden font-mono-tabular text-slate-300 md:inline">{hud.speedMs.toFixed(1)} m/s</span>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/88 px-2.5 text-xs font-semibold text-white hover:bg-[#16263f]"
-        >
-          {open ? <X className="h-3.5 w-3.5" /> : <SlidersHorizontal className="h-3.5 w-3.5 text-sky-300" />}
-          <span className="hidden sm:inline">Tuning</span>
-        </button>
-      </div>
+      {/* Compact tuning toggle (el recuadro IDLE / m/s ahora es un widget movible en el Editor HUD) */}
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c1524]/88 px-2.5 text-xs font-semibold text-white hover:bg-[#16263f]"
+      >
+        {open ? <X className="h-3.5 w-3.5" /> : <SlidersHorizontal className="h-3.5 w-3.5 text-sky-300" />}
+        <span className="hidden sm:inline">Tuning</span>
+      </button>
 
       {/* Collapsible live tuning drawer */}
       {open && (

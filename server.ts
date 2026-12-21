@@ -1,5 +1,6 @@
 import express from 'express';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -56,6 +57,12 @@ interface ServerRoom {
   code: string;
   name: string;
   mode: GameModeId;
+  mapId: string;
+  customMapId?: string;
+  customMapName?: string;
+  hostId?: string;
+  hostName: string;
+  hostIp: string;
   maxPlayers: number;
   createdAt: number;
   players: Map<string, ServerPlayer>;
@@ -65,6 +72,28 @@ interface ServerRoom {
   killFeed: KillFeedEntry[];
   persistent: boolean;
 }
+
+const VALID_MAPS = new Set(['patio', 'rooftops', 'warehouse', 'skyline', 'dojo', 'citadel']);
+
+function detectLanIps(): string[] {
+  const ips: string[] = [];
+  const nets = os.networkInterfaces();
+  for (const list of Object.values(nets)) {
+    if (!list) continue;
+    for (const info of list) {
+      if (info.family === 'IPv4' && !info.internal) {
+        ips.push(info.address);
+      }
+    }
+  }
+  return ips;
+}
+
+const PRIMARY_LAN_IP = (() => {
+  const ips = detectLanIps();
+  // Prefer ZeroTier / private LAN ranges
+  return ips.find((ip) => ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('172.')) || ips[0] || '127.0.0.1';
+})();
 
 const SPAWN_POINTS = [
   { x: 0, z: 36, yaw: Math.PI },
@@ -157,15 +186,33 @@ function createDronesMap(): Map<string, ServerDrone> {
   return map;
 }
 
-function createRoom(name: string, mode: GameModeId, maxPlayers: number, forcedCode?: string, persistent = false): ServerRoom {
+function createRoom(
+  name: string,
+  mode: GameModeId,
+  maxPlayers: number,
+  forcedCode?: string,
+  persistent = false,
+  mapId = 'rooftops',
+  hostName = 'Servidor LAN',
+  hostId?: string,
+  customMapId?: string,
+  customMapName?: string
+): ServerRoom {
   let code = forcedCode || makeRoomCode();
   while (rooms.has(code)) {
     code = makeRoomCode();
   }
+  const safeMap = VALID_MAPS.has(mapId) ? mapId : 'rooftops';
   const room: ServerRoom = {
     code,
     name: name.trim().slice(0, 28) || 'Torque Bay Arena',
     mode,
+    mapId: safeMap,
+    customMapId: customMapId ? String(customMapId).slice(0, 64) : undefined,
+    customMapName: customMapName ? String(customMapName).slice(0, 48) : undefined,
+    hostId,
+    hostName: sanitizeName(hostName),
+    hostIp: `${PRIMARY_LAN_IP}:${PORT}`,
     maxPlayers: Math.max(2, Math.min(16, maxPlayers || 8)),
     createdAt: Date.now(),
     players: new Map(),
@@ -180,8 +227,8 @@ function createRoom(name: string, mode: GameModeId, maxPlayers: number, forcedCo
 }
 
 // Always keep two welcoming public LAN rooms ready
-createRoom('Costa Central PvP', 'deathmatch', 10, 'SOL01', true);
-createRoom('Libre Torque Bay', 'freeroam', 12, 'BAY02', true);
+createRoom('Azoteas PvP', 'deathmatch', 10, 'SOL01', true, 'rooftops', 'Servidor LAN');
+createRoom('Dojo Vertical', 'deathmatch', 12, 'BAY02', true, 'dojo', 'Servidor LAN');
 
 function sanitizeVehicle(raw?: Partial<VehicleConfig>): VehicleConfig {
   const validChassis = ['strider', 'bison', 'viper', 'titan'];
@@ -213,6 +260,16 @@ function sanitizeVehicle(raw?: Partial<VehicleConfig>): VehicleConfig {
     ninjaMaskColor: colorOk(raw?.ninjaMaskColor, DEFAULT_VEHICLE_CONFIG.ninjaMaskColor || '#2e3338'),
     ninjaEyeColor: colorOk(raw?.ninjaEyeColor, DEFAULT_VEHICLE_CONFIG.ninjaEyeColor || '#2d96d6'),
     auraColor: colorOk(raw?.auraColor, DEFAULT_VEHICLE_CONFIG.auraColor || '#22d3ee'),
+    auraIntensity:
+      typeof raw?.auraIntensity === 'number' && Number.isFinite(raw.auraIntensity)
+        ? Math.max(0.2, Math.min(2.0, raw.auraIntensity))
+        : 1.15,
+    auraThickness:
+      typeof raw?.auraThickness === 'number' && Number.isFinite(raw.auraThickness)
+        ? Math.max(0.5, Math.min(2.0, raw.auraThickness))
+        : 1.05,
+    auraOnSlide: typeof raw?.auraOnSlide === 'boolean' ? raw.auraOnSlide : true,
+    auraOnJump: typeof raw?.auraOnJump === 'boolean' ? raw.auraOnJump : true,
     grappleColor: colorOk(raw?.grappleColor, DEFAULT_VEHICLE_CONFIG.grappleColor || '#38bdf8'),
   };
 }
@@ -272,6 +329,11 @@ function serializeRoom(room: ServerRoom): RoomSummary {
     code: room.code,
     name: room.name,
     mode: room.mode,
+    mapId: room.mapId,
+    customMapId: room.customMapId,
+    customMapName: room.customMapName,
+    hostName: room.hostName,
+    hostIp: room.hostIp,
     playerCount: room.players.size,
     maxPlayers: room.maxPlayers,
     createdAt: room.createdAt,
@@ -751,11 +813,11 @@ async function startServer() {
   app.use(express.json());
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size, clients: allSockets.size });
+    res.json({ ok: true, rooms: rooms.size, clients: allSockets.size, lanIps: detectLanIps(), port: PORT });
   });
 
   app.get('/api/rooms', (_req, res) => {
-    res.json({ rooms: listRooms() });
+    res.json({ rooms: listRooms(), lanIps: detectLanIps(), port: PORT });
   });
 
   const server = http.createServer(app);
@@ -790,7 +852,18 @@ async function startServer() {
       if (msg.type === 'create_room') {
         const mode: GameModeId =
           msg.mode === 'freeroam' || msg.mode === 'deathmatch' || msg.mode === 'derby' ? msg.mode : 'deathmatch';
-        const room = createRoom(msg.name || 'LAN Room', mode, msg.maxPlayers || 8);
+        const room = createRoom(
+          msg.name || 'LAN Room',
+          mode,
+          msg.maxPlayers || 8,
+          undefined,
+          false,
+          msg.mapId || 'rooftops',
+          msg.playerName || 'Host',
+          playerId,
+          msg.customMapId,
+          msg.customMapName
+        );
         joinRoom(ws, playerId, room, msg.playerName, msg.vehicle);
         return;
       }
@@ -817,6 +890,22 @@ async function startServer() {
       if (!room) return;
       const player = room.players.get(playerId);
       if (!player) return;
+
+      if (msg.type === 'room_set_map') {
+        if (room.hostId && room.hostId !== playerId) return;
+        const safeMap = VALID_MAPS.has(msg.mapId) ? msg.mapId : room.mapId;
+        room.mapId = safeMap;
+        room.customMapId = msg.customMapId ? String(msg.customMapId).slice(0, 64) : undefined;
+        room.customMapName = msg.customMapName ? String(msg.customMapName).slice(0, 48) : undefined;
+        broadcastRoom(room, {
+          type: 'room_map_change',
+          mapId: room.mapId,
+          customMapId: room.customMapId,
+          customMapName: room.customMapName,
+        });
+        broadcastRoomList();
+        return;
+      }
 
       if (msg.type === 'update_profile') {
         player.name = sanitizeName(msg.playerName);

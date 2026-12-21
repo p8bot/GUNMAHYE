@@ -21,6 +21,29 @@ export function saveServerUrl(url: string) {
   }
 }
 
+export function validateIpAndPort(ipRaw: string, portRaw: string): { ok: true; address: string; ip: string; port: string } | { ok: false; error: string } {
+  const ip = ipRaw.trim().replace(/^wss?:\/\//i, '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  const port = portRaw.trim().replace(/\D/g, '') || '3000';
+  if (!ip) {
+    return { ok: false, error: 'Ingresa una IP o dominio (ej. 10.147.20.14 o 192.168.1.25).' };
+  }
+  const isIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(ip);
+  const isHost = /^[a-zA-Z0-9.-]+$/.test(ip) && ip.includes('.');
+  if (isIpv4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.some((n) => n < 0 || n > 255)) {
+      return { ok: false, error: 'Dirección IPv4 inválida (cada octeto debe estar entre 0 y 255).' };
+    }
+  } else if (!isHost && ip !== 'localhost') {
+    return { ok: false, error: 'Formato inválido. Usa IPv4 (ej. 10.147.17.5) o dominio válido.' };
+  }
+  const portNum = Number(port);
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return { ok: false, error: 'Puerto inválido (debe estar entre 1 y 65535).' };
+  }
+  return { ok: true, address: `${ip}:${portNum}`, ip, port: String(portNum) };
+}
+
 /**
  * Resolves a user-entered LAN/remote address into a full WebSocket endpoint ending in `/ws`.
  * Examples:

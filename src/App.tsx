@@ -4,7 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, Shield, Volume2, VolumeX, X } from 'lucide-react';
+import { Shield } from 'lucide-react';
 import {
   DEFAULT_VEHICLE_CONFIG,
   type ClientMessage,
@@ -16,7 +16,6 @@ import {
 } from './shared/protocol';
 import type { AnimRigColors } from './game/core/animRig';
 import { AssetTransferManager, type AssetProgressEvent } from './game/core/assetTransfer';
-import { MAX_PRACTICE_BOTS, type BotBehavior } from './game/core/botSystem';
 import { parseChibiGltfBuffer, parseChibiGltfFile } from './game/core/chibiGltfLoader';
 import { parseGlbMapBuffer } from './game/world/glbMapLoader';
 import { DEFAULT_MOVEMENT_TUNING, type MovementTuning } from './game/core/movementController';
@@ -27,22 +26,26 @@ import {
 } from './game/core/PlaygroundEngine';
 import {
   loadAppSettings,
+  loadFavoriteServers,
   loadHudLayout,
   saveAppSettings,
+  saveFavoriteServers,
   saveHudLayout,
   type AdsMode,
   type AppSettings,
+  type FavoriteServer,
+  type GraphicsSettings,
   type HudLayout,
 } from './game/core/settingsStore';
+import { triggerHaptic } from './game/audio/SoundEngine';
 import { PLAYER_WEAPONS, type PlayerWeaponId } from './game/core/weaponSystem';
-import { MAP_CATALOG, MAP_ORDER, type MapId } from './game/world/mapDefs';
+import { MAP_CATALOG, type MapId } from './game/world/mapDefs';
 import { getSavedServerUrl, NetworkClient } from './game/network/NetworkClient';
 import { P2PClient } from './game/network/P2PClient';
-import { CharacterModal } from './components/CharacterModal';
 import { HudLayoutEditor } from './components/HudLayoutEditor';
+import { MainMenuShell, type MenuSectionId } from './components/MainMenuShell';
 import { PauseMenuModal } from './components/PauseMenuModal';
 import { RoomLobbyModal } from './components/RoomLobbyModal';
-import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
 import { TuningPanel } from './components/TuningPanel';
 
@@ -97,11 +100,7 @@ interface KillFeedEntry {
   expiresAt: number;
 }
 
-const BEHAVIOR_LABELS: Array<{ id: BotBehavior; label: string }> = [
-  { id: 'static', label: 'Estático' },
-  { id: 'strafe', label: 'Strafe' },
-  { id: 'combat', label: 'Combate' },
-];
+const VALID_MAP_IDS: ReadonlySet<string> = new Set(Object.keys(MAP_CATALOG));
 
 export default function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -114,26 +113,35 @@ export default function App() {
   const [appSettings, setAppSettings] = useState<AppSettings>(() => loadAppSettings());
   const [hud, setHud] = useState<PlaygroundHudSnapshot>(INITIAL_HUD);
   const [tuning, setTuning] = useState<MovementTuning>(DEFAULT_MOVEMENT_TUNING);
-  const [shadows, setShadows] = useState(true);
+  const [shadows, setShadows] = useState(() => loadAppSettings().graphics.shadows);
 
   // Estado explícito de pantalla: SIEMPRE arranca en 'menu'
   const [mode, setMode] = useState<AppScreenMode>('menu');
+  const [menuSection, setMenuSection] = useState<MenuSectionId>('play');
   const [editorReturnMode, setEditorReturnMode] = useState<'menu' | 'paused'>('menu');
   const [showLanModal, setShowLanModal] = useState(false);
-  const [showCharacterModal, setShowCharacterModal] = useState(false);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [customModelName, setCustomModelName] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [loadingModel, setLoadingModel] = useState(false);
 
-  // Estado de red LAN (WebSocket) y P2P (PeerJS WebRTC)
+  // Estado de red LAN (WebSocket) y P2P (PeerJS WebRTC) + sincronización de mapa del host
   const [serverUrl, setServerUrl] = useState<string>(() => getSavedServerUrl());
+  const [favoriteServers, setFavoriteServers] = useState<FavoriteServer[]>(() => loadFavoriteServers());
   const [connStatus, setConnStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  const [pingMs, setPingMs] = useState(0);
   const [p2pStatus, setP2pStatus] = useState<'idle' | 'hosting' | 'connected' | 'connecting' | 'error'>('idle');
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [currentRoomCode, setCurrentRoomCode] = useState<string | null>(null);
+  const [isRoomHost, setIsRoomHost] = useState(false);
+  const [roomLockedMapId, setRoomLockedMapId] = useState<MapId | null>(null);
+  const [roomLockedCustomMapName, setRoomLockedCustomMapName] = useState<string | null>(null);
+  const [mapSyncing, setMapSyncing] = useState(false);
   const [lanError, setLanError] = useState<string | null>(null);
   const [roomPlayerCount, setRoomPlayerCount] = useState(0);
+
+  const createdAsHostRef = useRef(false);
+  const loadedCustomMapIdRef = useRef<string | null>(null);
+  const pendingCustomMapIdRef = useRef<string | null>(null);
 
   // Toast de descarga de skins / mapas LAN/P2P + killfeed discreto
   const assetMgrRef = useRef<AssetTransferManager | null>(null);
@@ -170,9 +178,21 @@ export default function App() {
       ninjaMaskColor: appSettings.ninjaColors.mask,
       ninjaEyeColor: appSettings.ninjaColors.eye,
       auraColor: appSettings.auraColor,
+      auraIntensity: appSettings.auraIntensity,
+      auraThickness: appSettings.auraThickness,
+      auraOnSlide: appSettings.auraOnSlide,
+      auraOnJump: appSettings.auraOnJump,
       grappleColor: appSettings.grappleColor,
     }),
-    [appSettings.ninjaColors, appSettings.auraColor, appSettings.grappleColor]
+    [
+      appSettings.ninjaColors,
+      appSettings.auraColor,
+      appSettings.auraIntensity,
+      appSettings.auraThickness,
+      appSettings.auraOnSlide,
+      appSettings.auraOnJump,
+      appSettings.grappleColor,
+    ]
   );
 
   const persistSettings = useCallback((updater: (prev: AppSettings) => AppSettings) => {
@@ -183,13 +203,21 @@ export default function App() {
     });
   }, []);
 
+  const handleUiSound = useCallback((kind: 'hover' | 'tap' | 'toggle' | 'confirm' | 'tab' = 'tap') => {
+    engineRef.current?.sound.unlock();
+    engineRef.current?.sound.playUiTick(kind);
+    if (kind !== 'hover') {
+      triggerHaptic(kind === 'confirm' ? 10 : 5);
+    }
+  }, []);
+
   const changeMode = useCallback((nextMode: AppScreenMode) => {
     setMode(nextMode);
     engineRef.current?.setMode(nextMode);
     if (nextMode === 'playing') {
       setShowLanModal(false);
-      setShowCharacterModal(false);
-      setShowSettingsModal(false);
+      engineRef.current?.setAuraPreview(false);
+      engineRef.current?.setMenuFocusCharacter(false);
     }
   }, []);
 
@@ -208,10 +236,17 @@ export default function App() {
     engine.setLookSensitivity(initial.lookSensitivity);
     engine.sound.setMuted(initial.muted);
     engine.setRigColors(initial.ninjaColors);
-    engine.setAuraColor(initial.auraColor);
+    engine.setAuraConfig({
+      color: initial.auraColor,
+      intensity: initial.auraIntensity,
+      thickness: initial.auraThickness,
+      onSlide: initial.auraOnSlide,
+      onJump: initial.auraOnJump,
+    });
     engine.setGrappleColor(initial.grappleColor);
     engine.selectWeapon(initial.defaultWeapon);
     engine.setMap(initial.mapId);
+    engine.applyGraphics(initial.graphics);
     engine.setGrappleConfig({
       enabled: initial.grappleEnabled,
       cooldown: initial.grappleCooldown,
@@ -276,10 +311,23 @@ export default function App() {
         } else if (kind === 'map') {
           void parseGlbMapBuffer(buf, name, assetId)
             .then((loadedMap) => {
+              loadedCustomMapIdRef.current = assetId;
               engineRef.current?.setCustomGlbMap(loadedMap);
+              if (pendingCustomMapIdRef.current === assetId) {
+                pendingCustomMapIdRef.current = null;
+                setMapSyncing(false);
+                if (roomCodeRef.current) {
+                  setMode('playing');
+                  engineRef.current?.setMode('playing');
+                }
+              }
             })
             .catch(() => {
-              // Fallback silencioso al mapa integrado
+              // Fallback silencioso al mapa integrado si el .glb falla
+              if (pendingCustomMapIdRef.current === assetId) {
+                pendingCustomMapIdRef.current = null;
+                setMapSyncing(false);
+              }
             });
         }
       }
@@ -319,16 +367,65 @@ export default function App() {
         activeNetKindRef.current = source;
         setLanError(null);
         setCurrentRoomCode(msg.room.code);
+        const hostFlag = createdAsHostRef.current;
+        setIsRoomHost(hostFlag);
         remotePlayersRef.current = msg.players;
         setRoomPlayerCount(msg.players.length);
         engineRef.current?.syncRemotePlayers(msg.players, localId);
         setShowLanModal(false);
-        setShowCharacterModal(false);
-        setShowSettingsModal(false);
-        setMode('playing');
-        engineRef.current?.setMode('playing');
+        engineRef.current?.setAuraPreview(false);
+        engineRef.current?.setMenuFocusCharacter(false);
+
+        const rawMapId = msg.room.mapId;
+        const validHostMap: MapId =
+          typeof rawMapId === 'string' && VALID_MAP_IDS.has(rawMapId) ? (rawMapId as MapId) : 'rooftops';
+
+        if (!hostFlag) {
+          setRoomLockedMapId(validHostMap);
+          setRoomLockedCustomMapName(msg.room.customMapName ?? null);
+        } else {
+          setRoomLockedMapId(null);
+          setRoomLockedCustomMapName(null);
+        }
+
+        if (msg.room.customMapId && loadedCustomMapIdRef.current !== msg.room.customMapId) {
+          // Bloquear spawn hasta recibir y validar el mapa .glb del host
+          pendingCustomMapIdRef.current = msg.room.customMapId;
+          setMapSyncing(true);
+          setMode('menu');
+          engineRef.current?.setMode('menu');
+        } else {
+          pendingCustomMapIdRef.current = null;
+          setMapSyncing(false);
+          if (!msg.room.customMapId) {
+            engineRef.current?.setCustomGlbMap(null);
+            loadedCustomMapIdRef.current = null;
+            engineRef.current?.setMap(validHostMap);
+          }
+          setMode('playing');
+          engineRef.current?.setMode('playing');
+        }
         // Compartir nuestra skin/mapa .glb local con la sala automáticamente
         window.setTimeout(() => assetMgrRef.current?.reannounceAll(), 450);
+      } else if (msg.type === 'room_map_change') {
+        if (activeNetKindRef.current !== source) return;
+        const validHostMap: MapId =
+          typeof msg.mapId === 'string' && VALID_MAP_IDS.has(msg.mapId) ? (msg.mapId as MapId) : 'rooftops';
+        setRoomLockedMapId(createdAsHostRef.current ? null : validHostMap);
+        setRoomLockedCustomMapName(msg.customMapName ?? null);
+        if (msg.customMapId && loadedCustomMapIdRef.current !== msg.customMapId) {
+          pendingCustomMapIdRef.current = msg.customMapId;
+          setMapSyncing(true);
+          engineRef.current?.setMode('menu');
+        } else {
+          pendingCustomMapIdRef.current = null;
+          setMapSyncing(false);
+          if (!msg.customMapId) {
+            engineRef.current?.setCustomGlbMap(null);
+            loadedCustomMapIdRef.current = null;
+            engineRef.current?.setMap(validHostMap);
+          }
+        }
       } else if (msg.type === 'state_snapshot') {
         if (activeNetKindRef.current !== source) return;
         remotePlayersRef.current = msg.players;
@@ -399,7 +496,10 @@ export default function App() {
   useEffect(() => {
     const net = new NetworkClient(
       (msg) => handleServerMessage('lan', msg),
-      (status) => setConnStatus(status),
+      (status, ping) => {
+        setConnStatus(status);
+        setPingMs(ping);
+      },
       serverUrl
     );
     netRef.current = net;
@@ -425,7 +525,14 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handleServerMessage]);
 
-  // Enviar estado local a ~18Hz cuando hay sala activa y estamos jugando
+  // Sincronizar enfoque de cámara + vista previa viva del aura en la pestaña Personalización
+  useEffect(() => {
+    const previewing = mode === 'menu' && menuSection === 'customize';
+    engineRef.current?.setMenuFocusCharacter(previewing);
+    engineRef.current?.setAuraPreview(previewing);
+  }, [mode, menuSection]);
+
+  // Enviar estado local a ~18Hz cuando hay sala activa y estamos jugando (nunca durante mapSyncing)
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (!roomCodeRef.current || modeRef.current !== 'playing') return;
@@ -492,6 +599,10 @@ export default function App() {
         ninjaMaskColor: next.ninjaColors.mask,
         ninjaEyeColor: next.ninjaColors.eye,
         auraColor: next.auraColor,
+        auraIntensity: next.auraIntensity,
+        auraThickness: next.auraThickness,
+        auraOnSlide: next.auraOnSlide,
+        auraOnJump: next.auraOnJump,
         grappleColor: next.grappleColor,
       },
     };
@@ -515,11 +626,18 @@ export default function App() {
     [persistSettings, sendProfileUpdate]
   );
 
-  const handleAuraColorChange = useCallback(
-    (hex: string) => {
-      engineRef.current?.setAuraColor(hex);
+  const handleAuraChange = useCallback(
+    (patch: { color?: string; intensity?: number; thickness?: number; onSlide?: boolean; onJump?: boolean }) => {
+      engineRef.current?.setAuraConfig(patch);
       persistSettings((prev) => {
-        const next = { ...prev, auraColor: hex };
+        const next: AppSettings = {
+          ...prev,
+          auraColor: patch.color ?? prev.auraColor,
+          auraIntensity: patch.intensity ?? prev.auraIntensity,
+          auraThickness: patch.thickness ?? prev.auraThickness,
+          auraOnSlide: patch.onSlide ?? prev.auraOnSlide,
+          auraOnJump: patch.onJump ?? prev.auraOnJump,
+        };
         sendProfileUpdate(next);
         return next;
       });
@@ -579,35 +697,79 @@ export default function App() {
     });
   }, []);
 
-  const handleShadowsChange = useCallback((enabled: boolean) => {
-    setShadows(enabled);
-    engineRef.current?.setShadows(enabled);
-  }, []);
+  const handleGraphicsChange = useCallback(
+    (nextGraphics: GraphicsSettings) => {
+      setShadows(nextGraphics.shadows);
+      engineRef.current?.applyGraphics(nextGraphics);
+      persistSettings((prev) => ({ ...prev, graphics: nextGraphics }));
+    },
+    [persistSettings]
+  );
+
+  const handleShadowsChange = useCallback(
+    (enabled: boolean) => {
+      setShadows(enabled);
+      persistSettings((prev) => {
+        const nextGraphics: GraphicsSettings = { ...prev.graphics, shadows: enabled, preset: 'custom' };
+        engineRef.current?.applyGraphics(nextGraphics);
+        return { ...prev, graphics: nextGraphics };
+      });
+    },
+    [persistSettings]
+  );
 
   const handleSelectMap = useCallback(
     (mapId: MapId) => {
+      // Si es invitado en una sala, el mapa está bloqueado por el anfitrión
+      if (roomCodeRef.current && !isRoomHost) {
+        return;
+      }
+      engineRef.current?.setCustomGlbMap(null);
+      loadedCustomMapIdRef.current = null;
       engineRef.current?.setMap(mapId);
       persistSettings((prev) => ({ ...prev, mapId }));
+      if (roomCodeRef.current && isRoomHost) {
+        const msg: ClientMessage = { type: 'room_set_map', mapId };
+        if (activeNetKindRef.current === 'lan') netRef.current?.send(msg);
+        else if (activeNetKindRef.current === 'p2p') p2pRef.current?.send(msg);
+      }
     },
-    [persistSettings]
+    [persistSettings, isRoomHost]
   );
 
   const handleImportGlbMap = useCallback(async (file: File) => {
     try {
       const buf = await file.arrayBuffer();
       const loadedMap = await parseGlbMapBuffer(buf, file.name);
+      loadedCustomMapIdRef.current = loadedMap.id;
       engineRef.current?.setCustomGlbMap(loadedMap);
       if (activeNetKindRef.current !== 'none') {
         void assetMgrRef.current?.registerAndAnnounce('map', loadedMap.id, loadedMap.name, buf);
+        if (isRoomHost) {
+          const msg: ClientMessage = {
+            type: 'room_set_map',
+            mapId: appSettings.mapId,
+            customMapId: loadedMap.id,
+            customMapName: loadedMap.name,
+          };
+          if (activeNetKindRef.current === 'lan') netRef.current?.send(msg);
+          else if (activeNetKindRef.current === 'p2p') p2pRef.current?.send(msg);
+        }
       }
     } catch (err) {
       setLanError(err instanceof Error ? err.message : 'No se pudo cargar el mapa .glb');
     }
-  }, []);
+  }, [appSettings.mapId, isRoomHost]);
 
   const handleClearGlbMap = useCallback(() => {
+    loadedCustomMapIdRef.current = null;
     engineRef.current?.setCustomGlbMap(null);
-  }, []);
+    if (roomCodeRef.current && isRoomHost) {
+      const msg: ClientMessage = { type: 'room_set_map', mapId: appSettings.mapId };
+      if (activeNetKindRef.current === 'lan') netRef.current?.send(msg);
+      else if (activeNetKindRef.current === 'p2p') p2pRef.current?.send(msg);
+    }
+  }, [appSettings.mapId, isRoomHost]);
 
   const handleToggleGrapple = useCallback(
     (enabled: boolean) => {
@@ -641,10 +803,61 @@ export default function App() {
     }
   }, [serverUrl]);
 
+  const handleConnectIpPort = useCallback((ip: string, port: string, label?: string) => {
+    const addr = `${ip}:${port}`;
+    setServerUrl(addr);
+    setLanError(null);
+    netRef.current?.setServerUrl(addr);
+    setFavoriteServers((prev) => {
+      const next: FavoriteServer[] = [
+        {
+          id: addr,
+          label: (label || ip).slice(0, 24),
+          ip,
+          port,
+          lastUsed: Date.now(),
+        },
+        ...prev.filter((item) => item.id !== addr),
+      ].slice(0, 8);
+      saveFavoriteServers(next);
+      return next;
+    });
+  }, []);
+
+  const handleRemoveFavorite = useCallback((id: string) => {
+    setFavoriteServers((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      saveFavoriteServers(next);
+      return next;
+    });
+  }, []);
+
+  const handleLeaveRoom = useCallback(() => {
+    if (activeNetKindRef.current === 'lan') {
+      netRef.current?.send({ type: 'leave_room' });
+    } else if (activeNetKindRef.current === 'p2p') {
+      p2pRef.current?.leave();
+    }
+    activeNetKindRef.current = 'none';
+    createdAsHostRef.current = false;
+    pendingCustomMapIdRef.current = null;
+    setIsRoomHost(false);
+    setRoomLockedMapId(null);
+    setRoomLockedCustomMapName(null);
+    setMapSyncing(false);
+    setCurrentRoomCode(null);
+    remotePlayersRef.current = [];
+    setRoomPlayerCount(0);
+    engineRef.current?.syncRemotePlayers([], '');
+  }, []);
+
   const handleCreateRoom = useCallback(
     (name: string, gameMode: GameModeId, maxPlayers: number) => {
       setLanError(null);
+      createdAsHostRef.current = true;
       const playerName = appSettings.playerName.trim() || 'Ninja';
+      const customId = loadedCustomMapIdRef.current ?? undefined;
+      const customName = hud.customMapName ?? undefined;
       if (connStatusRef.current === 'connected' && netRef.current) {
         netRef.current.send({
           type: 'create_room',
@@ -653,17 +866,30 @@ export default function App() {
           maxPlayers,
           playerName,
           vehicle: currentVehicleConfig,
+          mapId: appSettings.mapId,
+          customMapId: customId,
+          customMapName: customName,
         });
       } else if (p2pRef.current) {
-        p2pRef.current.createRoom(name, gameMode, maxPlayers, playerName, currentVehicleConfig);
+        p2pRef.current.createRoom(
+          name,
+          gameMode,
+          maxPlayers,
+          playerName,
+          currentVehicleConfig,
+          appSettings.mapId,
+          customId,
+          customName
+        );
       }
     },
-    [appSettings.playerName, currentVehicleConfig]
+    [appSettings.playerName, appSettings.mapId, hud.customMapName, currentVehicleConfig]
   );
 
   const handleJoinRoom = useCallback(
     (code: string) => {
       setLanError(null);
+      createdAsHostRef.current = false;
       const playerName = appSettings.playerName.trim() || 'Ninja';
       if (connStatusRef.current === 'connected' && netRef.current) {
         netRef.current.send({
@@ -679,23 +905,12 @@ export default function App() {
     [appSettings.playerName, currentVehicleConfig]
   );
 
-  // Handlers de sub-modales del menú y editor de HUD
-  const handleOpenCharacter = useCallback(() => {
-    setShowCharacterModal(true);
-    engineRef.current?.setMenuFocusCharacter(true);
-  }, []);
-
-  const handleCloseCharacter = useCallback(() => {
-    setShowCharacterModal(false);
-    engineRef.current?.setMenuFocusCharacter(false);
-  }, []);
-
   const handleOpenHudEditor = useCallback(
     (from: 'menu' | 'paused') => {
       setEditorReturnMode(from);
       setShowLanModal(false);
-      setShowCharacterModal(false);
-      setShowSettingsModal(false);
+      engineRef.current?.setAuraPreview(false);
+      engineRef.current?.setMenuFocusCharacter(false);
       changeMode('hud_editor');
     },
     [changeMode]
@@ -716,9 +931,6 @@ export default function App() {
 
   const handleReturnToMenu = useCallback(() => {
     setShowLanModal(false);
-    setShowCharacterModal(false);
-    setShowSettingsModal(false);
-    engineRef.current?.setMenuFocusCharacter(false);
     changeMode('menu');
   }, [changeMode]);
 
@@ -729,55 +941,55 @@ export default function App() {
         ? 'text-yellow-300'
         : 'text-[#ff6a1a]';
 
-  const anyMenuOverlay = showLanModal || showCharacterModal || showSettingsModal;
-
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#0e1522] touch-none">
       {/* Canvas WebGL limpio a pantalla completa */}
       <div ref={hostRef} className="fixed inset-0 h-full w-full touch-none" />
 
-      {/* ===== ESTADO: MENU PRINCIPAL / LOBBY ===== */}
-      {mode === 'menu' && !anyMenuOverlay && (
-        <TitleScreen
-          playerName={appSettings.playerName}
-          onNameChange={handleNameChange}
-          ninjaColors={appSettings.ninjaColors}
+      {/* ===== ESTADO: MENU PRINCIPAL / LOBBY REDISEÑADO (RAIL / PESTAÑAS ASMR) ===== */}
+      {mode === 'menu' && (
+        <MainMenuShell
+          activeSection={menuSection}
+          onSectionChange={setMenuSection}
+          appSettings={appSettings}
           weaponId={hud.weaponId}
           botCount={hud.botCount}
+          botBehavior={hud.botBehavior}
           connStatus={connStatus}
+          pingMs={pingMs}
           p2pStatus={p2pStatus}
-          roomCode={currentRoomCode}
-          roomCount={rooms.length}
-          muted={appSettings.muted}
-          onToggleMute={handleToggleMute}
-          onQuickPlay={() => changeMode('playing')}
-          onOpenLan={() => {
-            setLanError(null);
-            setShowLanModal(true);
-          }}
-          onOpenCharacter={handleOpenCharacter}
-          onOpenHudEditor={() => handleOpenHudEditor('menu')}
-          onOpenSettings={() => setShowSettingsModal(true)}
-          onOrbit={(dx) => engineRef.current?.orbitMenu(dx)}
-          mapId={appSettings.mapId}
-          onSelectMap={handleSelectMap}
-        />
-      )}
-
-      {/* Personalización de personaje Chibi Ninja y armas en 3D */}
-      {mode === 'menu' && showCharacterModal && (
-        <CharacterModal
-          open={showCharacterModal}
-          colors={appSettings.ninjaColors}
-          auraColor={appSettings.auraColor}
-          grappleColor={appSettings.grappleColor}
-          weaponId={hud.weaponId}
+          rooms={rooms}
+          currentRoomCode={currentRoomCode}
+          isRoomHost={isRoomHost}
+          roomLockedMapId={roomLockedMapId}
+          roomLockedCustomMapName={roomLockedCustomMapName}
+          customMapName={hud.customMapName}
+          serverUrl={serverUrl}
+          favoriteServers={favoriteServers}
+          lanError={lanError}
           customModelName={customModelName}
           modelError={modelError}
           loadingModel={loadingModel}
+          onUiSound={handleUiSound}
+          onNameChange={handleNameChange}
+          onSelectMap={handleSelectMap}
+          onQuickPlay={() => {
+            if (mapSyncing) return;
+            changeMode('playing');
+          }}
+          onOpenHudEditor={() => handleOpenHudEditor('menu')}
+          onToggleMute={handleToggleMute}
+          onOrbit={(dx) => engineRef.current?.orbitMenu(dx)}
+          onRefreshRooms={handleRefreshRooms}
+          onConnectIpPort={handleConnectIpPort}
+          onRemoveFavorite={handleRemoveFavorite}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onLeaveRoom={handleLeaveRoom}
           onColorsChange={handleColorsChange}
-          onAuraColorChange={handleAuraColorChange}
+          onAuraChange={handleAuraChange}
           onGrappleColorChange={handleGrappleColorChange}
+          onSelectWeapon={handleSelectWeapon}
           onImportModel={async (file) => {
             setModelError(null);
             setLoadingModel(true);
@@ -797,189 +1009,35 @@ export default function App() {
             setCustomModelName(null);
             setModelError(null);
           }}
-          onSelectWeapon={handleSelectWeapon}
-          onOrbit={(dx) => engineRef.current?.orbitMenu(dx)}
-          onClose={handleCloseCharacter}
+          onGraphicsChange={handleGraphicsChange}
+          onSensitivityChange={handleSensitivityChange}
+          onAdsModeChange={handleAdsModeChange}
+          onToggleGrapple={handleToggleGrapple}
+          onGrappleCooldownChange={handleGrappleCooldownChange}
+          onAddBot={() => engineRef.current?.addBot()}
+          onRemoveBot={() => engineRef.current?.removeBot()}
+          onSetBehavior={(b) => engineRef.current?.setBotBehavior(b)}
         />
       )}
 
-      {/* Configuración rápida desde el menú (sala/bots, sonido, sensibilidad) */}
-      {mode === 'menu' && showSettingsModal && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060b14]/75 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#0c1524] p-4 text-slate-100 shadow-2xl">
-            <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5">
-              <h2 className="font-display text-base font-bold text-white">Configuración</h2>
-              <button
-                type="button"
-                onClick={() => setShowSettingsModal(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 text-slate-200 hover:bg-white/10"
-                aria-label="Cerrar configuración"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {/* Mapa y Gancho en configuración rápida */}
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">Mapa</span>
-                  <span className="text-[10px] text-cyan-200">{MAP_CATALOG[appSettings.mapId].shortLabel}</span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {MAP_ORDER.map((id) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => handleSelectMap(id)}
-                      className={`rounded-lg border py-1.5 text-[11px] font-bold transition ${
-                        appSettings.mapId === id
-                          ? 'border-cyan-300/80 bg-cyan-500/25 text-white'
-                          : 'border-white/10 bg-white/[0.03] text-slate-300'
-                      }`}
-                    >
-                      {MAP_CATALOG[id].shortLabel}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center justify-between border-t border-white/10 pt-2 text-xs">
-                  <span className="font-semibold text-slate-200">Pistola de Gancho</span>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleGrapple(!appSettings.grappleEnabled)}
-                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                      appSettings.grappleEnabled
-                        ? 'border-cyan-300/60 bg-cyan-500/25 text-cyan-100'
-                        : 'border-white/15 bg-white/5 text-slate-400'
-                    }`}
-                  >
-                    {appSettings.grappleEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Bots de práctica */}
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">Bots en la arena</span>
-                  <span className="font-mono-tabular font-bold text-amber-300">
-                    {hud.botCount} / {MAX_PRACTICE_BOTS}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.removeBot()}
-                    disabled={hud.botCount <= 0}
-                    className="flex items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 py-2 text-xs font-bold disabled:opacity-40"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                    Quitar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.addBot()}
-                    disabled={hud.botCount >= MAX_PRACTICE_BOTS}
-                    className="flex items-center justify-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/20 py-2 text-xs font-bold text-emerald-100 disabled:opacity-40"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Añadir
-                  </button>
-                </div>
-                <div className="mt-2.5 grid grid-cols-3 gap-1.5">
-                  {BEHAVIOR_LABELS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => engineRef.current?.setBotBehavior(opt.id)}
-                      className={`rounded-lg border py-1.5 text-[11px] font-bold transition ${
-                        hud.botBehavior === opt.id
-                          ? 'border-[#ff6a1a] bg-[#ff6a1a]/20 text-white'
-                          : 'border-white/10 bg-white/[0.03] text-slate-300'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Sensibilidad de cámara */}
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <div className="mb-1.5 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">Sensibilidad de cámara</span>
-                  <span className="font-mono-tabular font-bold text-amber-300">
-                    {appSettings.lookSensitivity.toFixed(2)}x
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.4}
-                  max={2.0}
-                  step={0.05}
-                  value={appSettings.lookSensitivity}
-                  onChange={(e) => handleSensitivityChange(Number(e.target.value))}
-                  className="w-full accent-[#ff6a1a]"
-                />
-              </div>
-
-              {/* Modo de apuntado (ADS) */}
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <div className="mb-1.5 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">Modo de apuntado (ADS)</span>
-                  <span className="text-[10px] font-bold text-sky-300">
-                    {appSettings.adsMode === 'toggle' ? 'Tocar' : 'Mantener'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleAdsModeChange('toggle')}
-                    className={`rounded-lg border py-1.5 text-[11px] font-bold transition ${
-                      appSettings.adsMode === 'toggle'
-                        ? 'border-sky-300/80 bg-sky-500/25 text-white'
-                        : 'border-white/10 bg-white/[0.03] text-slate-300'
-                    }`}
-                  >
-                    Tocar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAdsModeChange('hold')}
-                    className={`rounded-lg border py-1.5 text-[11px] font-bold transition ${
-                      appSettings.adsMode === 'hold'
-                        ? 'border-sky-300/80 bg-sky-500/25 text-white'
-                        : 'border-white/10 bg-white/[0.03] text-slate-300'
-                    }`}
-                  >
-                    Mantener
-                  </button>
-                </div>
-              </div>
-
-              {/* Sonido y sombras */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={handleToggleMute}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 py-2.5 text-xs font-semibold text-slate-100"
-                >
-                  {appSettings.muted ? (
-                    <VolumeX className="h-4 w-4 text-rose-300" />
-                  ) : (
-                    <Volume2 className="h-4 w-4 text-emerald-300" />
-                  )}
-                  {appSettings.muted ? 'Silenciado' : 'Sonido ON'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleShadowsChange(!shadows)}
-                  className="flex items-center justify-center rounded-lg border border-white/15 bg-white/5 py-2.5 text-xs font-semibold text-slate-100"
-                >
-                  Sombras: {shadows ? 'ON' : 'OFF'}
-                </button>
-              </div>
-            </div>
+      {/* Bloqueo de sincronización obligatoria de mapa del anfitrión (evita jugadores flotando en otro mapa) */}
+      {mapSyncing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#060b14]/88 p-4">
+          <div className="w-full max-w-xs rounded-2xl border border-cyan-400/30 bg-[#0b1322] p-5 text-center shadow-2xl">
+            <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-cyan-400/30 border-t-cyan-300" />
+            <h3 className="font-display text-sm font-bold text-white">Sincronizando mapa del host</h3>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+              {roomLockedCustomMapName
+                ? `Descargando "${roomLockedCustomMapName}" antes de entrar a la arena...`
+                : 'Verificando geometría y colisiones compartidas...'}
+            </p>
+            <button
+              type="button"
+              onClick={handleLeaveRoom}
+              className="mt-4 w-full rounded-xl border border-white/15 bg-white/5 py-2 text-xs font-bold text-slate-200 active:scale-95"
+            >
+              Salir de la sala
+            </button>
           </div>
         </div>
       )}
@@ -1205,6 +1263,8 @@ export default function App() {
         playerZ={hud.playerZ}
         playerYaw={hud.playerYaw}
         radarEnemies={hud.radarEnemies}
+        moveState={hud.state}
+        speedMs={hud.speedMs}
       />
 
       {/* ===== ESTADO: PAUSA ===== */}
@@ -1245,8 +1305,8 @@ export default function App() {
         onClearGlbMap={handleClearGlbMap}
       />
 
-      {/* Modal Multijugador LAN / P2P (compartido entre Menú Principal y Pausa) */}
-      {showLanModal && (mode === 'menu' || mode === 'paused') && (
+      {/* Modal Multijugador LAN / P2P desde el menú de pausa */}
+      {showLanModal && mode === 'paused' && (
         <RoomLobbyModal
           rooms={rooms}
           currentRoomCode={currentRoomCode}

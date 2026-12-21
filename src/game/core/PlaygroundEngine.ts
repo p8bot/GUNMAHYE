@@ -15,10 +15,11 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEngine } from '../audio/SoundEngine';
-import { AuraTrailPool } from '../effects/auraTrail';
+import { AuraTrailPool, type AuraConfig } from '../effects/auraTrail';
 import { BlazeKillEffectPool } from '../effects/blazeKillEffect';
 import { ParticlePool } from '../effects/ParticlePool';
 import { createProceduralTextures, type ProceduralTexturePack } from '../textures/ProceduralTextures';
+import { GRAPHICS_PRESETS, type GraphicsSettings } from './settingsStore';
 import {
   ACTIVE_MAP,
   clearGlbMapCollisionData,
@@ -287,7 +288,9 @@ export class PlaygroundEngine {
 
   // Estado explícito de pantalla: SIEMPRE arranca en 'menu' (nunca directo en combate)
   private tuning: MovementTuning = { ...DEFAULT_MOVEMENT_TUNING };
+  private graphics: GraphicsSettings = { ...GRAPHICS_PRESETS.medium };
   private shadowsEnabled = true;
+  private auraPreviewActive = false;
   private mode: AppScreenMode = 'menu';
   private paused = true;
   private lookSensitivity = 1.0;
@@ -408,8 +411,9 @@ export class PlaygroundEngine {
   private hitmarkerKind: HitmarkerKind = 'none';
   private dustTimer = 0;
 
-  // Trazadoras livianas (reutilizan geometría base unitaria)
+  // Pool reutilizable de trazadoras (zero-GC en ráfagas SMG/Escopeta)
   private tracerGeo = new THREE.BoxGeometry(1.0, 1.0, 1.0);
+  private tracerPool: Tracer[] = [];
   private tracers: Tracer[] = [];
 
   // Entradas y buffers
@@ -611,14 +615,73 @@ export class PlaygroundEngine {
   }
 
   public setShadows(enabled: boolean) {
+    this.graphics = { ...this.graphics, shadows: enabled };
     this.shadowsEnabled = enabled;
     this.renderer.shadowMap.enabled = enabled;
     this.sunLight.castShadow = enabled;
   }
 
+  public applyGraphics(next: GraphicsSettings) {
+    this.graphics = { ...next };
+    // Escala de resolución dinámica
+    const baseDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const effDpr = this.isSoftwareGl ? 1 : Math.max(0.5, Math.min(2.0, baseDpr * next.resolutionScale));
+    this.renderer.setPixelRatio(effDpr);
+    this.renderer.setSize(
+      this.container.clientWidth || window.innerWidth,
+      Math.max(1, this.container.clientHeight || window.innerHeight)
+    );
+
+    // Sombras y resolución de shadow map
+    this.shadowsEnabled = next.shadows && !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = this.shadowsEnabled;
+    this.sunLight.castShadow = this.shadowsEnabled;
+    const mapRes = next.preset === 'low' ? 512 : next.preset === 'high' ? 2048 : 1024;
+    if (this.sunLight.shadow.mapSize.x !== mapRes) {
+      this.sunLight.shadow.mapSize.set(mapRes, mapRes);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+    }
+
+    // Calidad de texturas (anisotropía)
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const targetAniso =
+      next.textureQuality === 'low' ? 1 : next.textureQuality === 'medium' ? Math.min(4, maxAniso) : maxAniso;
+    for (const val of Object.values(this.textures)) {
+      if (val instanceof THREE.Texture) {
+        val.anisotropy = targetAniso;
+        val.needsUpdate = true;
+      }
+    }
+
+    // Post-procesado / Tone mapping
+    if (next.postProcessing) {
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.06;
+    } else {
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
+    }
+
+    // Distancia de dibujado y niebla sincronizada
+    this.camera.far = Math.max(140, next.drawDistance + 120);
+    this.camera.updateProjectionMatrix();
+    const def = loadActiveMap(this.currentMapId);
+    this.applyMapTheme(def);
+
+    // Partículas y estelas
+    this.auraTrail.setParticlesEnabled(next.particles);
+    for (const entry of this.remoteRigs.values()) {
+      entry.auraTrail.setParticlesEnabled(next.particles);
+    }
+    this.particles.mesh.visible = next.particles;
+  }
+
   private applyMapTheme(def: typeof ACTIVE_MAP) {
     this.scene.background = new THREE.Color(def.theme.fogColor);
-    this.scene.fog = new THREE.Fog(def.theme.fogColor, def.theme.fogNear, def.theme.fogFar);
+    const farCap = Math.min(def.theme.fogFar, this.graphics.drawDistance);
+    const nearCap = Math.min(def.theme.fogNear, farCap * 0.42);
+    this.scene.fog = new THREE.Fog(def.theme.fogColor, nearCap, farCap);
     this.hemiLight.color.set(def.theme.hemiSky);
     this.hemiLight.groundColor.set(def.theme.hemiGround);
     this.sunLight.color.set(def.theme.sunColor);
@@ -674,8 +737,8 @@ export class PlaygroundEngine {
     this.impactDecals.clear();
     this.auraTrail.clear();
     for (const t of this.tracers) {
-      this.scene.remove(t.mesh);
-      t.mat.dispose();
+      t.mesh.visible = false;
+      this.tracerPool.push(t);
     }
     this.tracers = [];
 
@@ -726,8 +789,8 @@ export class PlaygroundEngine {
     this.grapple.resetCooldown();
     this.impactDecals.clear();
     for (const t of this.tracers) {
-      this.scene.remove(t.mesh);
-      t.mat.dispose();
+      t.mesh.visible = false;
+      this.tracerPool.push(t);
     }
     this.tracers = [];
 
@@ -966,6 +1029,17 @@ export class PlaygroundEngine {
     this.auraTrail.setColor(hex);
   }
 
+  public setAuraConfig(partial: Partial<AuraConfig>) {
+    this.auraTrail.setConfig(partial);
+  }
+
+  public setAuraPreview(active: boolean) {
+    this.auraPreviewActive = active;
+    if (!active && this.mode === 'menu') {
+      this.auraTrail.clear();
+    }
+  }
+
   public setGrappleColor(hex: string) {
     this.grapple.setColor(hex);
     this.rig.setGrappleColor(hex);
@@ -1062,6 +1136,14 @@ export class PlaygroundEngine {
         this.scene.add(rig.root);
 
         const auraTrail = new AuraTrailPool(this.scene, remoteAuraColor);
+        auraTrail.setConfig({
+          color: remoteAuraColor,
+          intensity: p.vehicle?.auraIntensity ?? 1.0,
+          thickness: p.vehicle?.auraThickness ?? 1.0,
+          onSlide: p.vehicle?.auraOnSlide ?? true,
+          onJump: p.vehicle?.auraOnJump ?? true,
+        });
+        auraTrail.setParticlesEnabled(this.graphics.particles);
         const grappleCableMat = new THREE.MeshBasicMaterial({ color: remoteGrappleColor });
         const grappleCable = new THREE.Mesh(this.remoteCableGeo, grappleCableMat);
         grappleCable.visible = false;
@@ -1132,7 +1214,13 @@ export class PlaygroundEngine {
           mask: p.vehicle?.ninjaMaskColor,
           eye: p.vehicle?.ninjaEyeColor,
         });
-        entry.auraTrail.setColor(remoteAuraColor);
+        entry.auraTrail.setConfig({
+          color: remoteAuraColor,
+          intensity: p.vehicle?.auraIntensity ?? 1.0,
+          thickness: p.vehicle?.auraThickness ?? 1.0,
+          onSlide: p.vehicle?.auraOnSlide ?? true,
+          onJump: p.vehicle?.auraOnJump ?? true,
+        });
         entry.rig.setGrappleColor(remoteGrappleColor);
         entry.grappleCableMat.color.set(remoteGrappleColor);
         entry.grappleAnchorMat.color.set(remoteGrappleColor).lerp(new THREE.Color('#ffffff'), 0.35);
@@ -1526,19 +1614,30 @@ export class PlaygroundEngine {
     thickness = 0.055,
     maxLife = 0.095
   ) {
+    if (!this.graphics.particles) return;
     const dist = from.distanceTo(to);
     if (dist < 0.18) return;
-    const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.96 });
-    const mesh = new THREE.Mesh(this.tracerGeo, mat);
-    mesh.position.copy(from).add(to).multiplyScalar(0.5);
-    mesh.scale.set(thickness, thickness, dist);
-    mesh.lookAt(to);
-    this.scene.add(mesh);
-    this.tracers.push({ mesh, mat, life: maxLife, maxLife });
-    if (this.tracers.length > 44) {
+    let tracer = this.tracerPool.pop();
+    if (!tracer) {
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.96 });
+      const mesh = new THREE.Mesh(this.tracerGeo, mat);
+      this.scene.add(mesh);
+      tracer = { mesh, mat, life: maxLife, maxLife };
+    }
+    tracer.mat.color.setHex(colorHex);
+    tracer.mat.opacity = 0.96;
+    tracer.life = maxLife;
+    tracer.maxLife = maxLife;
+    tracer.mesh.position.copy(from).add(to).multiplyScalar(0.5);
+    tracer.mesh.scale.set(thickness, thickness, dist);
+    tracer.mesh.lookAt(to);
+    tracer.mesh.visible = true;
+    this.tracers.push(tracer);
+    const maxActive = this.graphics.preset === 'low' ? 18 : 40;
+    if (this.tracers.length > maxActive) {
       const old = this.tracers.shift()!;
-      this.scene.remove(old.mesh);
-      old.mat.dispose();
+      old.mesh.visible = false;
+      this.tracerPool.push(old);
     }
   }
 
@@ -1605,6 +1704,14 @@ export class PlaygroundEngine {
   private tick() {
     if (this.destroyed) return;
     const now = performance.now();
+    // FPS cap real para ahorrar batería/temperatura en móviles gama media
+    if (!this.isSoftwareGl && this.graphics.fpsCap < 120) {
+      const minFrameMs = 1000 / this.graphics.fpsCap - 1.5;
+      if (now - this.lastTime < minFrameMs) {
+        this.scheduleNext();
+        return;
+      }
+    }
     const rawDt = (now - this.lastTime) / 1000;
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
@@ -1650,6 +1757,20 @@ export class PlaygroundEngine {
         entry.stride += dt * (3.6 + spd * 0.78);
       }
       entry.recoilImpulse = THREE.MathUtils.damp(entry.recoilImpulse, 0, 15, dt);
+
+      // Culling de distancia para ahorrar CPU/GPU en dispositivos de gama media
+      const distSqToCam =
+        (nx - this.camera.position.x) * (nx - this.camera.position.x) +
+        (nz - this.camera.position.z) * (nz - this.camera.position.z);
+      const maxRenderDist = Math.max(85, this.graphics.drawDistance * 0.92);
+      if (distSqToCam > maxRenderDist * maxRenderDist) {
+        entry.rig.root.position.set(nx, ny, nz);
+        entry.rig.root.visible = false;
+        entry.grappleCable.visible = false;
+        entry.grappleAnchorMesh.visible = false;
+        entry.auraTrail.clear();
+        continue;
+      }
 
       const axes = computeLocalMoveAxes(effVx, effVz, entry.curYaw, this.tuning.sprintSpeed);
       // Si el paquete está muy atrasado (>0.65s) y la velocidad ya decayó, pasa suavemente a idle
@@ -1740,7 +1861,21 @@ export class PlaygroundEngine {
       }
       this.rig.root.visible = true;
       this.rig.setHeadVisible(true);
-      this.auraTrail.clear();
+      if (this.auraPreviewActive || this.menuFocusCharacter) {
+        this.auraTrail.update(
+          dt,
+          this.movement.x,
+          this.movement.y,
+          this.movement.z,
+          0,
+          0,
+          0,
+          'preview',
+          this.camera.quaternion
+        );
+      } else {
+        this.auraTrail.clear();
+      }
       applyCharacterAnimState(dt, this.rig, this.animSM, {
         x: this.movement.x,
         y: this.movement.y,
@@ -2029,13 +2164,13 @@ export class PlaygroundEngine {
     this.sunLight.position.set(moveSnap.x + 48, 68, moveSnap.z + 38);
     this.sunLight.target.position.set(moveSnap.x, moveSnap.y, moveSnap.z);
 
-    // Actualizar trazadoras y partículas
+    // Actualizar trazadoras reutilizando el pool (sin GC por disparo)
     for (let i = this.tracers.length - 1; i >= 0; i--) {
       const t = this.tracers[i];
       t.life -= dt;
       if (t.life <= 0) {
-        this.scene.remove(t.mesh);
-        t.mat.dispose();
+        t.mesh.visible = false;
+        this.tracerPool.push(t);
         this.tracers.splice(i, 1);
       } else {
         t.mat.opacity = (t.life / t.maxLife) * 0.96;
@@ -2076,10 +2211,10 @@ export class PlaygroundEngine {
     this.lastLookDx = THREE.MathUtils.damp(this.lastLookDx, 0, 18, dt);
     this.lastLookDy = THREE.MathUtils.damp(this.lastLookDy, 0, 18, dt);
 
-    // HUD ligero (~15Hz)
+    // HUD ligero (throttled: ~12Hz en preset Bajo, ~15Hz en Medio/Alto)
     this.hudTimer -= dt;
     if (this.hudTimer <= 0) {
-      this.hudTimer = 0.065;
+      this.hudTimer = this.graphics.preset === 'low' ? 0.085 : 0.065;
       const spec = PLAYER_WEAPONS[this.weaponId];
       const gState = this.grapple.getHudState();
       this.onHud({
@@ -2274,6 +2409,9 @@ export class PlaygroundEngine {
   private onResize() {
     const w = this.container.clientWidth || window.innerWidth;
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    const baseDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const effDpr = this.isSoftwareGl ? 1 : Math.max(0.5, Math.min(2.0, baseDpr * this.graphics.resolutionScale));
+    this.renderer.setPixelRatio(effDpr);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -2370,6 +2508,11 @@ export class PlaygroundEngine {
       this.scene.remove(t.mesh);
       t.mat.dispose();
     }
+    for (const t of this.tracerPool) {
+      this.scene.remove(t.mesh);
+      t.mat.dispose();
+    }
+    this.tracerPool = [];
     for (const entry of this.remoteRigs.values()) {
       entry.bar.dispose();
       entry.auraTrail.dispose();

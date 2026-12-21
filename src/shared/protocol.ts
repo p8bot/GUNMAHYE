@@ -23,6 +23,10 @@ export interface VehicleConfig {
   ninjaMaskColor?: string;
   ninjaEyeColor?: string;
   auraColor?: string;
+  auraIntensity?: number;
+  auraThickness?: number;
+  auraOnSlide?: boolean;
+  auraOnJump?: boolean;
   grappleColor?: string;
 }
 
@@ -252,6 +256,10 @@ export const DEFAULT_VEHICLE_CONFIG: VehicleConfig = {
   ninjaMaskColor: '#2e3338',
   ninjaEyeColor: '#2d96d6',
   auraColor: '#22d3ee',
+  auraIntensity: 1.15,
+  auraThickness: 1.05,
+  auraOnSlide: true,
+  auraOnJump: true,
   grappleColor: '#38bdf8',
 };
 
@@ -337,6 +345,11 @@ export interface RoomSummary {
   code: string;
   name: string;
   mode: GameModeId;
+  mapId?: string;
+  customMapId?: string;
+  customMapName?: string;
+  hostName?: string;
+  hostIp?: string;
   playerCount: number;
   maxPlayers: number;
   createdAt: number;
@@ -352,7 +365,8 @@ export interface KillFeedEntry {
 
 export type ClientMessage =
   | { type: 'list_rooms' }
-  | { type: 'create_room'; name: string; mode: GameModeId; maxPlayers: number; playerName: string; vehicle: VehicleConfig }
+  | { type: 'create_room'; name: string; mode: GameModeId; mapId?: string; customMapId?: string; customMapName?: string; maxPlayers: number; playerName: string; vehicle: VehicleConfig }
+  | { type: 'room_set_map'; mapId: string; customMapId?: string; customMapName?: string }
   | { type: 'join_room'; code: string; playerName: string; vehicle: VehicleConfig }
   | { type: 'leave_room' }
   | { type: 'update_profile'; playerName: string; vehicle: VehicleConfig }
@@ -440,6 +454,7 @@ export type ServerMessage =
   | { type: 'player_joined'; player: PlayerNetState }
   | { type: 'player_left'; playerId: string; reason?: 'leave' | 'timeout' }
   | { type: 'player_disconnecting'; playerId: string; graceSeconds: number }
+  | { type: 'room_map_change'; mapId: string; customMapId?: string; customMapName?: string }
   | {
       type: 'asset_announce';
       assetKind: 'skin' | 'map';

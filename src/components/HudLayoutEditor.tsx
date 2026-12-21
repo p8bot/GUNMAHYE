@@ -1,8 +1,9 @@
 /**
  * HudLayoutEditor.tsx
- * Editor interactivo a pantalla completa para reubicar, escalar (50%-180%),
- * ajustar opacidad (20%-100%) y mostrar/ocultar cada control del HUD táctil.
- * Guarda posiciones en % de pantalla con límites seguros en `settingsStore`.
+ * Editor interactivo ultra-escalable (35% .. 220%) para reubicar, escalar,
+ * ajustar opacidad y mostrar/ocultar TODOS los elementos del HUD táctil,
+ * incluyendo Kills, FPS, Minimapa y el indicador de estado físico (IDLE · 0.0 m/s).
+ * Soporta perfiles guardables en localStorage y guías de alineación.
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -22,6 +23,8 @@ import {
   Anchor,
   Skull,
   Activity,
+  Save,
+  Trash2,
 } from 'lucide-react';
 import {
   clampHudPosition,
@@ -29,8 +32,13 @@ import {
   DEFAULT_HUD_LAYOUT,
   HUD_CONTROL_META,
   HUD_CONTROL_ORDER,
+  HUD_MAX_SCALE,
+  HUD_MIN_SCALE,
+  loadHudProfiles,
+  saveHudProfiles,
   type HudControlId,
   type HudLayout,
+  type HudProfile,
 } from '../game/core/settingsStore';
 
 interface HudLayoutEditorProps {
@@ -48,6 +56,9 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
 }) => {
   const [draft, setDraft] = useState<HudLayout>(() => cloneHudLayout(initialLayout));
   const [selectedId, setSelectedId] = useState<HudControlId>('fire');
+  const [profiles, setProfiles] = useState<HudProfile[]>(() => loadHudProfiles());
+  const [profileName, setProfileName] = useState('');
+  const [showProfiles, setShowProfiles] = useState(false);
   const [viewport, setViewport] = useState<{ w: number; h: number }>(() =>
     typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 844, h: 390 }
   );
@@ -63,6 +74,7 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
     if (open) {
       setDraft(cloneHudLayout(initialLayout));
       setSelectedId('fire');
+      setProfiles(loadHudProfiles());
     }
   }, [open, initialLayout]);
 
@@ -91,6 +103,26 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
         },
       };
     });
+  };
+
+  const handleSaveProfile = () => {
+    const name = profileName.trim() || `Perfil ${profiles.length + 1}`;
+    const entry: HudProfile = {
+      id: `hud_${Date.now()}`,
+      name: name.slice(0, 20),
+      layout: cloneHudLayout(draft),
+      updatedAt: Date.now(),
+    };
+    const next = [entry, ...profiles].slice(0, 8);
+    setProfiles(next);
+    saveHudProfiles(next);
+    setProfileName('');
+  };
+
+  const handleDeleteProfile = (id: string) => {
+    const next = profiles.filter((p) => p.id !== id);
+    setProfiles(next);
+    saveHudProfiles(next);
   };
 
   const handlePointerDownItem = (id: HudControlId, e: React.PointerEvent<HTMLDivElement>) => {
@@ -214,6 +246,14 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
             <span className="font-mono-tabular">60 FPS</span>
           </div>
         );
+      case 'state_badge':
+        return (
+          <div className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/25 bg-[#0c1524]/88 px-2.5 py-1 text-[10px] text-slate-200">
+            <span className="font-mono-tabular font-bold text-white">IDLE</span>
+            <span className="text-white/25">·</span>
+            <span className="font-mono-tabular text-slate-300">0.0 m/s</span>
+          </div>
+        );
       case 'minimap':
         return (
           <div className="relative flex h-[112px] w-[112px] items-center justify-center overflow-hidden rounded-full border-2 border-cyan-300/65 bg-[#091322]/90 shadow-lg">
@@ -231,10 +271,12 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-50 select-none overflow-hidden bg-[#060b14]/55 touch-none">
-      {/* Guías visuales suaves de alineación */}
+      {/* Guías visuales de alineación y tercios */}
       <div className="pointer-events-none fixed inset-0">
-        <div className="absolute bottom-0 left-1/2 top-0 w-[1px] bg-white/10" />
-        <div className="absolute left-0 right-0 top-1/2 h-[1px] bg-white/10" />
+        <div className="absolute bottom-0 left-1/2 top-0 w-[1px] bg-sky-300/20" />
+        <div className="absolute left-0 right-0 top-1/2 h-[1px] bg-sky-300/20" />
+        <div className="absolute bottom-0 left-[25%] top-0 w-[1px] bg-white/8" />
+        <div className="absolute bottom-0 left-[75%] top-0 w-[1px] bg-white/8" />
         <div className="absolute inset-2 rounded-xl border border-dashed border-white/15" />
       </div>
 
@@ -257,12 +299,12 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
             onPointerMove={(e) => handlePointerMoveItem(id, e)}
             onPointerUp={(e) => handlePointerEndItem(id, e)}
             onPointerCancel={(e) => handlePointerEndItem(id, e)}
-            className={`fixed z-20 cursor-grab touch-none rounded-2xl p-0.5 active:cursor-grabbing ${
+            className={`fixed cursor-grab touch-none rounded-2xl p-0.5 active:cursor-grabbing ${
               isSelected
-                ? 'ring-2 ring-sky-300 ring-offset-2 ring-offset-transparent'
+                ? 'z-30 ring-2 ring-sky-300 ring-offset-2 ring-offset-transparent'
                 : cfg.visible
-                  ? 'ring-1 ring-white/25'
-                  : 'border border-dashed border-rose-400/70'
+                  ? 'z-20 ring-1 ring-white/25'
+                  : 'z-10 border border-dashed border-rose-400/70'
             }`}
           >
             {renderPreview(id)}
@@ -270,38 +312,50 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
         );
       })}
 
-      {/* Barra flotante compacta de edición (se ubica en el extremo opuesto al control elegido) */}
+      {/* Barra flotante compacta de edición */}
       <div
-        className={`pointer-events-auto fixed left-1/2 z-40 w-[min(96vw,540px)] -translate-x-1/2 rounded-2xl border border-white/20 bg-[#0c1524]/95 p-3 text-slate-100 shadow-2xl ${
-          inspectorAtTop ? 'top-3' : 'bottom-3'
+        className={`pointer-events-auto fixed left-1/2 z-40 w-[min(96vw,580px)] -translate-x-1/2 rounded-2xl border border-white/20 bg-[#0b1424]/96 p-3 text-slate-100 shadow-2xl ${
+          inspectorAtTop ? 'top-2.5' : 'bottom-2.5'
         }`}
       >
-        {/* Cabecera: control seleccionado + acciones Guardar / Restablecer / Cancelar */}
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-            <Move className="h-3.5 w-3.5 text-sky-300" />
-            <span>{selectedMeta.label}</span>
-            <span className="font-mono-tabular rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
-              {Math.round(selectedCfg.x)}%, {Math.round(selectedCfg.y)}%
-            </span>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+          <div className="flex flex-col">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <Move className="h-3.5 w-3.5 text-sky-300" />
+              <span>{selectedMeta.label}</span>
+              <span className="font-mono-tabular rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                {Math.round(selectedCfg.x)}%, {Math.round(selectedCfg.y)}%
+              </span>
+            </div>
+            {selectedMeta.description && (
+              <span className="mt-0.5 text-[10px] text-slate-400">{selectedMeta.description}</span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              onClick={() => setShowProfiles((v) => !v)}
+              className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1.5 text-[10px] font-bold text-sky-200 active:scale-95"
+            >
+              <Save className="h-3 w-3" />
+              Perfiles
+            </button>
+            <button
+              type="button"
               onClick={() => setDraft(cloneHudLayout(DEFAULT_HUD_LAYOUT))}
-              className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-[10px] font-bold text-slate-200 hover:bg-white/20 active:scale-95"
+              className="flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1.5 text-[10px] font-bold text-slate-200 hover:bg-white/20 active:scale-95"
             >
               <RotateCcw className="h-3 w-3" />
-              Restablecer
+              Reset
             </button>
             <button
               type="button"
               onClick={onCancel}
-              className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[10px] font-bold text-slate-200 hover:bg-white/10 active:scale-95"
+              className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1.5 text-[10px] font-bold text-slate-200 active:scale-95"
             >
               <X className="h-3 w-3" />
-              Cancelar
+              Salir
             </button>
             <button
               type="button"
@@ -314,19 +368,80 @@ export const HudLayoutEditor: React.FC<HudLayoutEditorProps> = ({
           </div>
         </div>
 
-        {/* Sliders de Escala (50%-180%) + Opacidad (20%-100%) + Mostrar/Ocultar */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_auto] sm:items-center">
+        {/* Panel desplegable de perfiles de HUD */}
+        {showProfiles && (
+          <div className="mb-2.5 space-y-2 rounded-xl border border-white/10 bg-[#070d18] p-2.5">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                maxLength={20}
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                placeholder="Nombre del perfil (ej. 4 Dedos)"
+                className="flex-1 rounded-lg border border-white/15 bg-[#0b1424] px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-sky-400"
+              />
+              <button
+                type="button"
+                onClick={handleSaveProfile}
+                className="rounded-lg bg-sky-500 px-3 py-1.5 text-[10px] font-bold text-slate-950 active:scale-95"
+              >
+                Guardar perfil
+              </button>
+            </div>
+            {profiles.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {profiles.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] pl-2 pr-1 py-1 text-[10px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setDraft(cloneHudLayout(p.layout))}
+                      className="font-semibold text-white hover:text-sky-300"
+                    >
+                      {p.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteProfile(p.id)}
+                      aria-label="Eliminar perfil"
+                      className="rounded p-0.5 text-slate-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Sliders de Escala (35% - 220%) + atajos + Opacidad + Mostrar/Ocultar */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1.2fr_1fr_auto] sm:items-end">
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px]">
-              <span className="text-slate-300">Tamaño</span>
-              <span className="font-mono-tabular font-bold text-white">
-                {Math.round(selectedCfg.scale * 100)}%
-              </span>
+              <span className="text-slate-300">Tamaño (35%–220%)</span>
+              <div className="flex items-center gap-1">
+                {[100, 150, 200].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => updateControl(selectedId, { scale: pct / 100 })}
+                    className="rounded bg-white/10 px-1.5 py-0.5 font-mono-tabular text-[9px] text-slate-200 hover:bg-white/20"
+                  >
+                    {pct}%
+                  </button>
+                ))}
+                <span className="font-mono-tabular font-bold text-white">
+                  {Math.round(selectedCfg.scale * 100)}%
+                </span>
+              </div>
             </div>
             <input
               type="range"
-              min={50}
-              max={180}
+              min={Math.round(HUD_MIN_SCALE * 100)}
+              max={Math.round(HUD_MAX_SCALE * 100)}
               step={5}
               value={Math.round(selectedCfg.scale * 100)}
               onChange={(e) => updateControl(selectedId, { scale: Number(e.target.value) / 100 })}

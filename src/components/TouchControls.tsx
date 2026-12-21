@@ -66,6 +66,8 @@ interface TouchControlsProps {
   playerZ: number;
   playerYaw: number;
   radarEnemies: RadarEnemyDot[];
+  moveState: string;
+  speedMs: number;
 }
 
 const JOY_MAX_RADIUS = 40;
@@ -107,6 +109,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   playerZ,
   playerYaw,
   radarEnemies,
+  moveState,
+  speedMs,
 }) => {
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
   const joyPointerId = useRef<number | null>(null);
@@ -256,6 +260,25 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         >
           <Activity className="h-3 w-3 text-emerald-400" />
           <span className="font-mono-tabular">{fps} FPS</span>
+        </div>
+      )}
+
+      {/* Widget movible de estado físico y velocidad (antes fijo en esquina: IDLE · 0.0 m/s) */}
+      {layout.state_badge.visible && (
+        <div
+          style={getStyle('state_badge', layout.state_badge)}
+          title="Estado físico actual y velocidad horizontal en metros/segundo"
+          className="pointer-events-none fixed z-20 flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#0c1524]/82 px-2.5 py-1 text-[10px] text-slate-200"
+        >
+          <span
+            className={`font-mono-tabular font-bold uppercase ${
+              moveState === 'slide' ? 'text-amber-300' : moveState === 'sprint' ? 'text-sky-300' : 'text-white'
+            }`}
+          >
+            {moveState.replace('_', ' ')}
+          </span>
+          <span className="text-white/25">·</span>
+          <span className="font-mono-tabular text-slate-300">{speedMs.toFixed(1)} m/s</span>
         </div>
       )}
 

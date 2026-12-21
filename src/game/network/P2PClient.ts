@@ -131,7 +131,16 @@ export class P2PClient {
     }));
   }
 
-  createRoom(name: string, mode: GameModeId, maxPlayers: number, playerName: string, vehicle: VehicleConfig) {
+  createRoom(
+    name: string,
+    mode: GameModeId,
+    maxPlayers: number,
+    playerName: string,
+    vehicle: VehicleConfig,
+    mapId = 'rooftops',
+    customMapId?: string,
+    customMapName?: string
+  ) {
     this.leave();
     this.role = 'host';
     this.playerId = makeId('host');
@@ -140,6 +149,10 @@ export class P2PClient {
       code,
       name: (name || 'Sala Ninja').slice(0, 28),
       mode,
+      mapId,
+      customMapId,
+      customMapName,
+      hostName: (playerName || 'Host').slice(0, 16),
       playerCount: 1,
       maxPlayers,
       createdAt: Date.now(),
@@ -357,6 +370,18 @@ export class P2PClient {
       if (typeof msg.grappleAy === 'number' && Number.isFinite(msg.grappleAy)) p.grappleAy = msg.grappleAy;
       if (typeof msg.grappleAz === 'number' && Number.isFinite(msg.grappleAz)) p.grappleAz = msg.grappleAz;
       if (typeof msg.firePulse === 'number' && Number.isFinite(msg.firePulse)) p.firePulse = msg.firePulse;
+    } else if (msg.type === 'room_set_map') {
+      if (this.room && senderId === this.playerId) {
+        this.room.mapId = msg.mapId;
+        this.room.customMapId = msg.customMapId;
+        this.room.customMapName = msg.customMapName;
+        this.emitAll({
+          type: 'room_map_change',
+          mapId: msg.mapId,
+          customMapId: msg.customMapId,
+          customMapName: msg.customMapName,
+        });
+      }
     } else if (msg.type === 'update_profile') {
       p.name = (msg.playerName || p.name).slice(0, 16);
       p.vehicle = { ...msg.vehicle };

@@ -641,6 +641,78 @@ export class SoundEngine {
     src.stop(now + duration + 0.02);
   }
 
+  playUiTick(kind: 'hover' | 'tap' | 'toggle' | 'confirm' | 'tab' = 'tap') {
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state === 'suspended') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    if (kind === 'hover') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(480, now + 0.025);
+      gain.gain.setValueAtTime(0.018, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
+      osc.connect(gain);
+      gain.connect(this.out);
+      osc.start(now);
+      osc.stop(now + 0.032);
+      return;
+    }
+
+    if (kind === 'confirm') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(420, now);
+      osc.frequency.exponentialRampToValueAtTime(760, now + 0.085);
+      gain.gain.setValueAtTime(0.055, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(gain);
+      gain.connect(this.out);
+      osc.start(now);
+      osc.stop(now + 0.15);
+      this.playFilteredNoise('bandpass', 1800, 2.2, 0.035, 0.02);
+      return;
+    }
+
+    if (kind === 'toggle') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(540, now);
+      osc.frequency.exponentialRampToValueAtTime(710, now + 0.045);
+      gain.gain.setValueAtTime(0.042, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+      osc.connect(gain);
+      gain.connect(this.out);
+      osc.start(now);
+      osc.stop(now + 0.07);
+      return;
+    }
+
+    if (kind === 'tab') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.04);
+      gain.gain.setValueAtTime(0.036, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+      osc.connect(gain);
+      gain.connect(this.out);
+      osc.start(now);
+      osc.stop(now + 0.06);
+      return;
+    }
+
+    // Default crisp tactile tap
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.038);
+    gain.gain.setValueAtTime(0.04, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+    osc.connect(gain);
+    gain.connect(this.out);
+    osc.start(now);
+    osc.stop(now + 0.055);
+  }
+
   dispose() {
     try {
       this.engineOsc?.stop();
@@ -649,5 +721,15 @@ export class SoundEngine {
       // ignore
     }
     this.ctx = null;
+  }
+}
+
+export function triggerHaptic(ms = 6) {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(ms);
+    }
+  } catch {
+    // ignore unsupported vibration API
   }
 }

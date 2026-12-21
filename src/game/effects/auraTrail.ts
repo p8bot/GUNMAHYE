@@ -49,6 +49,22 @@ function makeGlowDiscTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+export interface AuraConfig {
+  color: string;
+  intensity: number; // 0.2 .. 2.0
+  thickness: number; // 0.5 .. 2.0
+  onSlide: boolean;
+  onJump: boolean;
+}
+
+export const DEFAULT_AURA_CONFIG: AuraConfig = {
+  color: '#22d3ee',
+  intensity: 1.0,
+  thickness: 1.0,
+  onSlide: true,
+  onJump: true,
+};
+
 export class AuraTrailPool {
   private scene: THREE.Scene;
   private glowTex: THREE.CanvasTexture;
@@ -65,6 +81,8 @@ export class AuraTrailPool {
   private sparkCursor = 0;
   private emitTimer = 0;
   private baseColor = new THREE.Color('#22d3ee');
+  private config: AuraConfig = { ...DEFAULT_AURA_CONFIG };
+  private particlesEnabled = true;
 
   // Halo discreto pegado al personaje mientras desliza o salta
   private coreGeo: THREE.RingGeometry;
@@ -76,6 +94,7 @@ export class AuraTrailPool {
   constructor(scene: THREE.Scene, initialHex = '#22d3ee') {
     this.scene = scene;
     this.baseColor.set(initialHex);
+    this.config.color = initialHex;
     this.glowTex = makeGlowDiscTexture();
 
     this.ribbonGeo = new THREE.RingGeometry(0.28, 0.56, 18);
@@ -153,12 +172,36 @@ export class AuraTrailPool {
   public setColor(hex: string) {
     try {
       this.baseColor.set(hex);
+      this.config.color = hex;
       this.ribbonMat.color.copy(this.baseColor);
       this.sparkMat.color.copy(this.baseColor).lerp(new THREE.Color('#ffffff'), 0.35);
       this.coreMat.color.copy(this.baseColor);
     } catch {
       // Ignore malformed color values
     }
+  }
+
+  public setConfig(partial: Partial<AuraConfig>) {
+    if (partial.color !== undefined) this.setColor(partial.color);
+    if (typeof partial.intensity === 'number' && Number.isFinite(partial.intensity)) {
+      this.config.intensity = Math.max(0.2, Math.min(2.0, partial.intensity));
+    }
+    if (typeof partial.thickness === 'number' && Number.isFinite(partial.thickness)) {
+      this.config.thickness = Math.max(0.5, Math.min(2.0, partial.thickness));
+    }
+    if (typeof partial.onSlide === 'boolean') this.config.onSlide = partial.onSlide;
+    if (typeof partial.onJump === 'boolean') this.config.onJump = partial.onJump;
+    this.ribbonMat.opacity = Math.min(1.0, 0.62 * this.config.intensity);
+    this.sparkMat.opacity = Math.min(1.0, 0.78 * this.config.intensity);
+  }
+
+  public getConfig(): AuraConfig {
+    return { ...this.config };
+  }
+
+  public setParticlesEnabled(enabled: boolean) {
+    this.particlesEnabled = enabled;
+    if (!enabled) this.clear();
   }
 
   public getColorHex(): string {
@@ -190,6 +233,11 @@ export class AuraTrailPool {
    * Emite una ráfaga breve al iniciar salto o slide para feedback inmediato.
    */
   public burst(x: number, y: number, z: number, mode: 'slide' | 'jump') {
+    if (!this.particlesEnabled) return;
+    if (mode === 'slide' && !this.config.onSlide) return;
+    if (mode === 'jump' && !this.config.onJump) return;
+
+    const thick = this.config.thickness;
     const ring = this.ribbons[this.ribbonCursor];
     this.ribbonCursor = (this.ribbonCursor + 1) % MAX_RIBBONS;
     ring.active = true;
@@ -201,14 +249,14 @@ export class AuraTrailPool {
     ring.vx = 0;
     ring.vy = mode === 'slide' ? 0.25 : 0.45;
     ring.vz = 0;
-    ring.scale0 = 0.72;
-    ring.scale1 = mode === 'slide' ? 2.15 : 2.35;
+    ring.scale0 = 0.72 * thick;
+    ring.scale1 = (mode === 'slide' ? 2.15 : 2.35) * thick;
     ring.rotX = -Math.PI / 2;
     ring.rotY = 0;
     ring.rotZ = Math.random() * Math.PI * 2;
     ring.spinZ = 3.2;
 
-    const count = mode === 'slide' ? 5 : 4;
+    const count = Math.max(2, Math.round((mode === 'slide' ? 5 : 4) * Math.min(1.4, this.config.intensity)));
     for (let i = 0; i < count; i++) {
       const sp = this.sparks[this.sparkCursor];
       this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
@@ -223,7 +271,7 @@ export class AuraTrailPool {
       sp.vx = Math.cos(a) * spd;
       sp.vy = 0.8 + Math.random() * 1.4;
       sp.vz = Math.sin(a) * spd;
-      sp.scale0 = 1.15;
+      sp.scale0 = 1.15 * thick;
       sp.scale1 = 0.08;
       sp.rotX = 0;
       sp.rotY = 0;
@@ -234,6 +282,7 @@ export class AuraTrailPool {
 
   /**
    * Actualiza la estela continua y el halo de suelo/aire mientras `activeMode` no sea `null`.
+   * En modo `'preview'` muestra el aura orbitando suavemente en el menú de personalización.
    */
   public update(
     dt: number,
@@ -243,44 +292,57 @@ export class AuraTrailPool {
     vx: number,
     vy: number,
     vz: number,
-    activeMode: 'slide' | 'jump' | null,
+    activeMode: 'slide' | 'jump' | 'preview' | null,
     camQuat: THREE.Quaternion
   ) {
-    this.spinPhase += dt * (activeMode === 'slide' ? 8.0 : 5.5);
+    let effMode = activeMode;
+    if (effMode === 'slide' && !this.config.onSlide) effMode = null;
+    if (effMode === 'jump' && !this.config.onJump) effMode = null;
+    if (!this.particlesEnabled && effMode !== 'preview') effMode = null;
 
-    const targetCore = activeMode ? (activeMode === 'slide' ? 0.62 : 0.42) : 0;
-    this.coreOpacity = THREE.MathUtils.damp(this.coreOpacity, targetCore, activeMode ? 18 : 10, dt);
+    const inten = this.config.intensity;
+    const thick = this.config.thickness;
+    this.spinPhase += dt * (effMode === 'slide' ? 8.0 : effMode === 'preview' ? 3.8 : 5.5);
+
+    const targetCore = effMode
+      ? Math.min(1.0, (effMode === 'slide' ? 0.62 : effMode === 'preview' ? 0.72 : 0.42) * inten)
+      : 0;
+    this.coreOpacity = THREE.MathUtils.damp(this.coreOpacity, targetCore, effMode ? 18 : 10, dt);
     this.coreMesh.visible = this.coreOpacity > 0.02;
     if (this.coreMesh.visible) {
-      this.coreMesh.position.set(x, y + (activeMode === 'slide' ? 0.12 : 0.24), z);
+      this.coreMesh.position.set(x, y + (effMode === 'slide' ? 0.12 : effMode === 'preview' ? 0.09 : 0.24), z);
       this.coreMesh.rotation.y = this.spinPhase;
       const pulse = 1.0 + Math.sin(this.spinPhase * 1.7) * 0.12;
-      this.coreMesh.scale.setScalar(activeMode === 'slide' ? 1.18 * pulse : 0.92 * pulse);
+      const baseScale = effMode === 'slide' ? 1.18 : effMode === 'preview' ? 1.08 : 0.92;
+      this.coreMesh.scale.setScalar(baseScale * pulse * thick);
       this.coreMat.opacity = this.coreOpacity;
     }
 
-    if (activeMode) {
-      this.emitTimer -= dt;
-      const interval = activeMode === 'slide' ? 0.042 : 0.055;
-      if (this.emitTimer <= 0) {
-        this.emitTimer = interval;
+    this.ribbonMat.opacity = Math.min(1.0, 0.62 * inten);
+    this.sparkMat.opacity = Math.min(1.0, 0.78 * inten);
 
-        // Anillo luminoso que queda atrás en la trayectoria
+    if (effMode && (this.particlesEnabled || effMode === 'preview')) {
+      this.emitTimer -= dt;
+      const interval = effMode === 'slide' ? 0.042 : effMode === 'preview' ? 0.095 : 0.055;
+      if (this.emitTimer <= 0) {
+        this.emitTimer = interval / Math.max(0.55, Math.min(1.35, inten));
+
+        // Anillo luminoso que queda atrás en la trayectoria (o gira en preview)
         const ring = this.ribbons[this.ribbonCursor];
         this.ribbonCursor = (this.ribbonCursor + 1) % MAX_RIBBONS;
         ring.active = true;
-        ring.life = activeMode === 'slide' ? 0.34 : 0.38;
+        ring.life = effMode === 'slide' ? 0.34 : effMode === 'preview' ? 0.75 : 0.38;
         ring.maxLife = ring.life;
         ring.x = x - vx * 0.02;
-        ring.y = y + (activeMode === 'slide' ? 0.38 : 0.55);
+        ring.y = y + (effMode === 'slide' ? 0.38 : effMode === 'preview' ? 0.14 : 0.55);
         ring.z = z - vz * 0.02;
-        ring.vx = -vx * 0.14;
-        ring.vy = activeMode === 'slide' ? 0.35 : -vy * 0.08 + 0.18;
-        ring.vz = -vz * 0.14;
-        ring.scale0 = activeMode === 'slide' ? 0.95 : 0.78;
-        ring.scale1 = activeMode === 'slide' ? 1.65 : 0.22;
+        ring.vx = effMode === 'preview' ? 0 : -vx * 0.14;
+        ring.vy = effMode === 'slide' ? 0.35 : effMode === 'preview' ? 1.55 : -vy * 0.08 + 0.18;
+        ring.vz = effMode === 'preview' ? 0 : -vz * 0.14;
+        ring.scale0 = (effMode === 'slide' ? 0.95 : effMode === 'preview' ? 0.85 : 0.78) * thick;
+        ring.scale1 = (effMode === 'slide' ? 1.65 : effMode === 'preview' ? 1.35 : 0.22) * thick;
 
-        if (activeMode === 'slide' && Math.hypot(vx, vz) > 1.5) {
+        if (effMode === 'slide' && Math.hypot(vx, vz) > 1.5) {
           ring.rotX = 0;
           ring.rotY = Math.atan2(vx, vz);
           ring.rotZ = Math.random() * Math.PI * 2;
@@ -289,21 +351,22 @@ export class AuraTrailPool {
           ring.rotY = 0;
           ring.rotZ = Math.random() * Math.PI * 2;
         }
-        ring.spinZ = activeMode === 'slide' ? 4.2 : 2.6;
+        ring.spinZ = effMode === 'slide' ? 4.2 : 2.6;
 
         // Chispa/orbe luminoso suave que deja rastro visible en 3ª persona
         const sp = this.sparks[this.sparkCursor];
         this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
+        const previewAngle = this.spinPhase * 1.4;
         sp.active = true;
-        sp.life = 0.28 + Math.random() * 0.16;
+        sp.life = effMode === 'preview' ? 0.65 : 0.28 + Math.random() * 0.16;
         sp.maxLife = sp.life;
-        sp.x = x + (Math.random() - 0.5) * 0.55;
-        sp.y = y + (activeMode === 'slide' ? 0.2 + Math.random() * 0.55 : 0.35 + Math.random() * 0.6);
-        sp.z = z + (Math.random() - 0.5) * 0.55;
-        sp.vx = -vx * 0.12 + (Math.random() - 0.5) * 1.1;
-        sp.vy = (activeMode === 'slide' ? 0.8 : 0.35) + Math.random() * 0.7;
-        sp.vz = -vz * 0.12 + (Math.random() - 0.5) * 1.1;
-        sp.scale0 = activeMode === 'slide' ? 1.25 : 1.05;
+        sp.x = x + (effMode === 'preview' ? Math.cos(previewAngle) * 0.62 : (Math.random() - 0.5) * 0.55);
+        sp.y = y + (effMode === 'slide' ? 0.2 + Math.random() * 0.55 : effMode === 'preview' ? 0.25 : 0.35 + Math.random() * 0.6);
+        sp.z = z + (effMode === 'preview' ? Math.sin(previewAngle) * 0.62 : (Math.random() - 0.5) * 0.55);
+        sp.vx = effMode === 'preview' ? -Math.sin(previewAngle) * 0.45 : -vx * 0.12 + (Math.random() - 0.5) * 1.1;
+        sp.vy = (effMode === 'slide' ? 0.8 : effMode === 'preview' ? 1.4 : 0.35) + Math.random() * 0.7;
+        sp.vz = effMode === 'preview' ? Math.cos(previewAngle) * 0.45 : -vz * 0.12 + (Math.random() - 0.5) * 1.1;
+        sp.scale0 = (effMode === 'slide' ? 1.25 : effMode === 'preview' ? 0.92 : 1.05) * thick;
         sp.scale1 = 0.08;
       }
     } else {
